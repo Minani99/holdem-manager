@@ -892,3 +892,9 @@ details.struct-details summary::-webkit-details-marker { display: none; }
   .page-title { font-size: 22px; }
   .page { padding: 16px 14px 28px; }
 }
+/* 휴대폰: 블라인드 구조 편집 칸 숫자가 잘리지 않게 */
+@media (max-width: 520px) {
+  .lv-head, .lv-row { grid-template-columns: 26px 1fr 1fr 52px 30px; gap: 6px; }
+  .lv-row .input { padding: 0 6px; font-size: 15px; text-align: center; }
+  .lv-del { width: 30px; }
+}
