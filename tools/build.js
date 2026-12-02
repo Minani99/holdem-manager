@@ -22,7 +22,7 @@ const out = path.join(root, 'dist', 'holdem-manager.html');
 fs.writeFileSync(out, html);
 console.log(`dist/holdem-manager.html (${(html.length / 1024).toFixed(0)} KB)`);
 
-const WEB_FILES = ['index.html', 'manifest.webmanifest', 'sw.js', 'css/style.css', 'js/engine.js', 'js/app.js', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const WEB_FILES = ['index.html', 'privacy.html', 'manifest.webmanifest', 'sw.js', 'css/style.css', 'js/engine.js', 'js/app.js', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 const web = path.join(root, 'dist', 'web');
 fs.rmSync(web, { recursive: true, force: true });
 WEB_FILES.forEach((f) => {

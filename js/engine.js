@@ -1,10 +1,16 @@
 /*
  * 홀덤 핸드 엔진 — 베팅 진행, 사이드팟, 칩 분배 (DOM 없음, 순수 로직)
  *
- * hand.seats[id] = { stack, start, street, total, folded, allIn, acted, matched }
+ * hand.seats[id] = { stack, start, street, total, ante, folded, allIn, acted, matched }
  *   street  : 이번 스트릿에 낸 칩
- *   total   : 이번 핸드에 낸 칩 합계 (사이드팟 계산 기준)
+ *   total   : 이번 핸드에 낸 칩 합계 (사이드팟 계산 기준, 앤티 제외)
+ *   ante    : 이번 핸드에 낸 앤티 (데드머니 — 콜 금액·최소 레이즈·currentBet 에 영향 없음)
  *   matched : 마지막으로 행동했을 때 맞춰둔 금액 (불완전 레이즈 재오픈 판정용)
+ *
+ * 앤티 방식 (TDA 기준)
+ *   'none' : 없음
+ *   'bb'   : BB 앤티 — 빅블라인드가 테이블 전체 앤티를 한 번에 냄 (블라인드 먼저, 남은 칩으로 앤티)
+ *   'all'  : 전원 앤티 — 블라인드보다 먼저 모든 플레이어가 각자 냄
  */
 (function (root) {
   'use strict';
@@ -27,6 +33,14 @@
     return a;
   }
 
+  // 앤티: 베팅액(street/total)에는 넣지 않고 따로 기록한다
+  function putAnte(s, amount) {
+    var a = Math.max(0, Math.min(amount, s.stack));
+    s.stack -= a; s.ante += a;
+    if (s.stack === 0) s.allIn = true;
+    return a;
+  }
+
   function log(h, entry) {
     entry.street = h.street;
     h.log.push(entry);
@@ -34,6 +48,7 @@
 
   /**
    * players: [{ id, seat, stack }]  (stack > 0, 2명 이상)
+   * ante: 앤티 금액 (기본 0), anteMode: 'none' | 'bb' | 'all' (기본 'none')
    */
   function newHand(opts) {
     var players = opts.players.slice().sort(function (a, b) { return a.seat - b.seat; });
@@ -42,11 +57,16 @@
     var n = ring.length;
     var di = Math.max(0, ring.indexOf(opts.dealerId));
     var at = function (k) { return ring[(di + k) % n]; };
+    var ante = Math.max(0, Math.round(Number(opts.ante) || 0));
+    var anteMode = opts.anteMode === 'bb' || opts.anteMode === 'all' ? opts.anteMode : 'none';
+    if (!ante || anteMode === 'none') { ante = 0; anteMode = 'none'; }
 
     var h = {
       no: opts.no || 1,
       sb: opts.sb, bb: opts.bb,
       unit: gcd(opts.sb, opts.bb) || 1,
+      ante: ante,
+      anteMode: anteMode,
       ring: ring,
       dealerId: ring[di],
       sbId: n === 2 ? at(0) : at(1),
@@ -68,13 +88,24 @@
     players.forEach(function (p) {
       h.seats[p.id] = {
         id: p.id, stack: p.stack, start: p.stack,
-        street: 0, total: 0,
+        street: 0, total: 0, ante: 0,
         folded: false, allIn: false, acted: false, matched: 0
       };
     });
 
+    // 전원 앤티: 블라인드보다 먼저, 링 순서대로 (앤티로 스택이 0이 되면 올인 → 블라인드는 0)
+    if (anteMode === 'all') {
+      ring.forEach(function (id) {
+        log(h, { id: id, type: 'ante', amount: putAnte(h.seats[id], ante) });
+      });
+    }
     log(h, { id: h.sbId, type: 'sb', amount: put(h.seats[h.sbId], opts.sb) });
     log(h, { id: h.bbId, type: 'bb', amount: put(h.seats[h.bbId], opts.bb) });
+    // BB 앤티: 블라인드를 먼저 낸 뒤 남은 칩에서 (헤즈업도 BB가 냄)
+    if (anteMode === 'bb') {
+      var paid = putAnte(h.seats[h.bbId], ante);
+      if (paid > 0) log(h, { id: h.bbId, type: 'ante', amount: paid });
+    }
 
     // 프리플랍 첫 행동: BB 다음 (헤즈업은 딜러=SB가 먼저)
     var first = n === 2 ? di : (di + 3) % n;
@@ -102,8 +133,9 @@
     return null;
   }
 
+  // 팟 총액 (앤티 포함)
   function potTotal(h) {
-    return seatList(h).reduce(function (a, s) { return a + s.total; }, 0);
+    return seatList(h).reduce(function (a, s) { return a + s.total + (s.ante || 0); }, 0);
   }
 
   function legal(h) {
@@ -220,12 +252,19 @@
   /**
    * 사이드팟 계산. collectedOnly=true 이면 이번 스트릿 베팅 전(가운데로 모인 칩) 기준.
    * 반환: { pots: [{ amount, eligible:[ids] }], refunds: { id: amount } }
+   *
+   * 앤티 처리
+   *   'all' : 각자 낸 앤티를 기여분에 더해 층(layer) 계산에 같이 넣는다
+   *           (앤티만 내고 올인한 사람도 첫 팟 참가자가 됨)
+   *   'bb'  : BB 앤티는 데드머니로 메인팟에 더한다. 층 계산에 넣으면
+   *           숏스택 BB 올인 시 사이드팟 금액이 틀어지므로 반드시 따로 처리.
    */
   function computePots(h, collectedOnly) {
     var amt = {};
+    var allAnte = h.anteMode === 'all';
     h.ring.forEach(function (id) {
       var s = h.seats[id];
-      amt[id] = collectedOnly ? s.total - s.street : s.total;
+      amt[id] = (collectedOnly ? s.total - s.street : s.total) + (allAnte ? (s.ante || 0) : 0);
     });
     var pots = [];
     for (;;) {
@@ -238,6 +277,13 @@
         amount += t; amt[id] -= t;
       });
       pots.push({ amount: amount, eligible: live });
+    }
+    if (h.anteMode === 'bb') {
+      var dead = h.ring.reduce(function (a, id) { return a + (h.seats[id].ante || 0); }, 0);
+      if (dead > 0) {
+        if (pots.length) pots[0].amount += dead;
+        else pots.push({ amount: dead, eligible: h.ring.filter(function (id) { return !h.seats[id].folded; }) });
+      }
     }
     // 살아있는 사람이 아무도 맞추지 못한 폴드 칩 → 본인에게 반환
     var refunds = {};

@@ -198,4 +198,158 @@ test('무작위 5,000핸드 시뮬레이션', () => {
   }
 });
 
+// ---------------------------------------------------------------- 앤티
+// 남은 스트릿을 모두 체크로 진행
+const allChecks = (h) => { for (let i = 0; i < 40 && h.phase === 'betting'; i++) E.act(h, 'check'); };
+
+test('BB 앤티: 모두 폴드 → BB가 자기 앤티를 돌려받고 SB만 얻음', () => {
+  const h = E.newHand({ players: P([10000, 10000, 10000]), dealerId: 'p1', sb: 100, bb: 200, ante: 200, anteMode: 'bb' });
+  assert.equal(h.anteMode, 'bb'); assert.equal(h.ante, 200);
+  assert.equal(h.seats.p3.ante, 200); assert.equal(h.seats.p3.total, 200);   // 앤티는 베팅액에 안 들어감
+  assert.equal(h.seats.p1.ante, 0); assert.equal(h.seats.p2.ante, 0);
+  assert.ok(h.log.some((e) => e.type === 'ante' && e.id === 'p3' && e.amount === 200));
+  assert.equal(E.potTotal(h), 500);
+  assert.equal(h.currentBet, 200);
+  assert.equal(E.legal(h).toCall, 200);
+  E.act(h, 'fold'); E.act(h, 'fold');
+  assert.equal(h.phase, 'done'); assert.ok(h.uncontested);
+  assert.equal(h.final.p3, 10100); assert.equal(h.final.p2, 9900); assert.equal(h.final.p1, 10000);
+  conserve(h);
+});
+
+test('BB 앤티: 헤즈업에서도 BB가 냄', () => {
+  const h = E.newHand({ players: P([5000, 5000]), dealerId: 'p1', sb: 50, bb: 100, ante: 100, anteMode: 'bb' });
+  assert.equal(h.bbId, 'p2');
+  assert.equal(h.seats.p2.ante, 100); assert.equal(h.seats.p1.ante, 0);
+  assert.equal(h.seats.p2.stack, 4800);
+  E.act(h, 'call'); E.act(h, 'check');
+  allChecks(h);
+  assert.equal(h.phase, 'showdown');
+  assert.deepEqual(h.pots, [{ amount: 300, eligible: ['p1', 'p2'] }]);
+  E.settle(h, [['p1']]);
+  assert.equal(h.final.p1, 5200); conserve(h);
+});
+
+test('BB 앤티: 숏스택 BB는 블라인드 먼저, 앤티는 데드머니로 메인팟에', () => {
+  // 딜러 p1, SB p2, BB p3(300): 블라인드 200 + 앤티 100 → 올인
+  const h = E.newHand({ players: P([5000, 5000, 300]), dealerId: 'p1', sb: 100, bb: 200, ante: 200, anteMode: 'bb' });
+  assert.equal(h.seats.p3.total, 200); assert.equal(h.seats.p3.ante, 100);
+  assert.ok(h.seats.p3.allIn); assert.equal(h.seats.p3.stack, 0);
+  assert.equal(h.currentBet, 200);              // 앤티는 currentBet 에 영향 없음
+  assert.equal(h.minRaise, 200);
+  assert.equal(h.actorId, 'p1');
+  let L = E.legal(h);
+  assert.equal(L.toCall, 200); assert.equal(L.fullMinTo, 400);
+  assert.equal(L.pot, 400);                     // 100 + 200 + 앤티 100
+  E.act(h, 'raise', 1000);                      // p1
+  L = E.legal(h);
+  assert.equal(h.actorId, 'p2'); assert.equal(L.toCall, 900);
+  E.act(h, 'call');                             // p2
+  assert.equal(h.street, 1);
+  allChecks(h);
+  assert.equal(h.phase, 'showdown');
+  assert.deepEqual(h.pots, [
+    { amount: 700, eligible: ['p1', 'p2', 'p3'] },
+    { amount: 1600, eligible: ['p1', 'p2'] }
+  ]);
+  E.settle(h, [['p3'], ['p1']]);
+  assert.equal(h.final.p3, 700); assert.equal(h.final.p1, 4000 + 1600);
+  conserve(h);
+});
+
+test('BB 앤티: 블라인드도 다 못 내면 앤티는 0 (블라인드 우선)', () => {
+  const h = E.newHand({ players: P([5000, 5000, 150]), dealerId: 'p1', sb: 100, bb: 200, ante: 200, anteMode: 'bb' });
+  assert.equal(h.seats.p3.total, 150); assert.equal(h.seats.p3.ante, 0);
+  assert.ok(!h.log.some((e) => e.type === 'ante'));
+  E.act(h, 'fold'); E.act(h, 'fold');
+  assert.equal(h.final.p3, 150 + 100 + 0); assert.equal(h.final.p2, 4900);
+  conserve(h);
+});
+
+test('BB 앤티: 프리플랍 가운데 팟(collectedOnly)에도 앤티가 보임', () => {
+  const h = E.newHand({ players: P([5000, 5000, 5000]), dealerId: 'p1', sb: 100, bb: 200, ante: 200, anteMode: 'bb' });
+  const r = E.computePots(h, true);
+  assert.deepEqual(r.pots, [{ amount: 200, eligible: ['p1', 'p2', 'p3'] }]);
+});
+
+test('전원 앤티: 앤티만 내고 올인한 사람은 첫 팟에만 참가', () => {
+  // 딜러 p1, SB p2, BB p3, UTG p4(20) → 앤티 20 내고 올인
+  const h = E.newHand({ players: P([5000, 5000, 5000, 20]), dealerId: 'p1', sb: 50, bb: 100, ante: 25, anteMode: 'all' });
+  assert.equal(h.seats.p4.ante, 20); assert.ok(h.seats.p4.allIn); assert.equal(h.seats.p4.total, 0);
+  ['p1', 'p2', 'p3'].forEach((id) => assert.equal(h.seats[id].ante, 25));
+  assert.equal(h.log.filter((e) => e.type === 'ante').length, 4);
+  assert.equal(h.log[0].type, 'ante');           // 블라인드보다 먼저
+  assert.equal(E.potTotal(h), 95 + 150);
+  assert.equal(h.actorId, 'p1');                 // p4 는 올인이라 건너뜀
+  E.act(h, 'call'); E.act(h, 'call'); E.act(h, 'check');
+  allChecks(h);
+  assert.equal(h.phase, 'showdown');
+  assert.equal(h.pots.length, 2);
+  assert.deepEqual(h.pots[0], { amount: 80, eligible: ['p1', 'p2', 'p3', 'p4'] });
+  assert.deepEqual(h.pots[1], { amount: 315, eligible: ['p1', 'p2', 'p3'] });
+  E.settle(h, [['p4'], ['p2']]);
+  assert.equal(h.final.p4, 80);
+  conserve(h);
+});
+
+test('전원 앤티는 콜 금액·최소 레이즈에 영향 없음', () => {
+  const h = E.newHand({ players: P([5000, 5000, 5000, 5000]), dealerId: 'p1', sb: 50, bb: 100, ante: 25, anteMode: 'all' });
+  assert.equal(h.actorId, 'p4');
+  const L = E.legal(h);
+  assert.equal(L.toCall, h.bb); assert.equal(h.currentBet, 100); assert.equal(L.fullMinTo, 200);
+  assert.equal(L.pot, 100 + 150);
+  assert.equal(h.seats.p2.street, 50); assert.equal(h.seats.p3.street, 100);
+  E.act(h, 'fold'); E.act(h, 'fold'); E.act(h, 'fold');
+  // BB 단독 승리: 앤티 100 + SB 50 + 자기 BB (언콜드 50 반환)
+  assert.equal(h.final.p3, 5000 - 25 + 100 + 50);
+  conserve(h);
+});
+
+test('앤티 방식이 none 이거나 금액이 0이면 앤티 없음', () => {
+  const a = E.newHand({ players: P([1000, 1000, 1000]), dealerId: 'p1', sb: 10, bb: 20, ante: 50, anteMode: 'none' });
+  const b = E.newHand({ players: P([1000, 1000, 1000]), dealerId: 'p1', sb: 10, bb: 20, ante: 0, anteMode: 'bb' });
+  [a, b].forEach((h) => {
+    assert.equal(h.anteMode, 'none'); assert.equal(h.ante, 0);
+    assert.ok(Object.values(h.seats).every((s) => s.ante === 0));
+    assert.equal(E.potTotal(h), 30);
+  });
+});
+
+test('무작위 4,000핸드 시뮬레이션 (앤티 포함)', () => {
+  let seed = 98765;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const MODES = ['none', 'bb', 'all'];
+  for (let t = 0; t < 4000; t++) {
+    const n = 2 + Math.floor(rnd() * 9);
+    const stacks = Array.from({ length: n }, () => (rnd() < 0.15 ? 1 + Math.floor(rnd() * 60) : 10 * (1 + Math.floor(rnd() * 300))));
+    const anteMode = MODES[Math.floor(rnd() * 3)];
+    const ante = anteMode === 'bb' ? [20, 10, 40][Math.floor(rnd() * 3)] : [5, 3, 25][Math.floor(rnd() * 3)];
+    const h = E.newHand({ players: P(stacks), dealerId: 'p' + (1 + Math.floor(rnd() * n)), sb: 10, bb: 20, ante, anteMode });
+    let guard = 0;
+    while (h.phase === 'betting') {
+      if (++guard > 500) throw new Error('무한 루프');
+      const L = E.legal(h);
+      assert.ok(L.toCall <= h.currentBet);
+      const r = rnd();
+      if (r < 0.15 && L.toCall > 0) E.act(h, 'fold');
+      else if (r < 0.25) E.act(h, 'allin');
+      else if (r < 0.45 && L.canRaise) {
+        const to = L.minTo + Math.floor(rnd() * (L.maxTo - L.minTo + 1));
+        E.act(h, 'raise', to === L.maxTo || to >= L.fullMinTo ? to : L.minTo === L.maxTo ? L.maxTo : L.fullMinTo);
+      } else if (L.canCheck) E.act(h, 'check');
+      else E.act(h, 'call');
+    }
+    if (h.phase === 'showdown') {
+      h.pots.forEach(p => assert.ok(p.eligible.length >= 1));
+      for (let i = 1; i < h.pots.length; i++) h.pots[i].eligible.forEach(id => assert.ok(h.pots[i - 1].eligible.includes(id)));
+      // 팟 + 반환 = 낸 칩 전체 (앤티 포함)
+      assert.equal(sum(Object.fromEntries(h.pots.map((p, i) => [i, p.amount]))) + sum(h.refunds), E.potTotal(h));
+      E.settle(h, h.pots.map(p => p.eligible.filter(() => rnd() < 0.5).concat(p.eligible[0]).filter((v, i, a) => a.indexOf(v) === i)));
+    }
+    assert.equal(h.phase, 'done');
+    conserve(h);
+    Object.values(h.final).forEach(v => assert.ok(v >= 0 && Number.isInteger(v)));
+  }
+});
+
 console.log(`\n${passed}개 통과` + (process.exitCode ? ' (실패 있음)' : ''));

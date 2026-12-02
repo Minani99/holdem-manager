@@ -5,6 +5,8 @@
   const E = window.Engine;
   const KEY = 'holdem-manager:v1';
   const MAX_SEATS = 10;
+  const APP_VERSION = '1.0.0';
+  const PRIVACY_URL = 'https://minani99.github.io/holdem-manager/privacy.html';
   const COLORS = ['#f6c350', '#5b9dff', '#3ddc84', '#ff6b73', '#b28cff', '#ff8fc8', '#2fd3c4', '#ff9b4a', '#a3e05c', '#5fd0ff'];
 
   // ---------------------------------------------------------------- 유틸
@@ -108,6 +110,25 @@
     });
     return L;
   }
+  // 앤티 금액 자동 계산: BB 앤티 = BB, 전원 앤티 = BB의 약 1/8 을 보기 좋은 단위로 반올림
+  function anteFor(mode, bb) {
+    if (!(bb > 0)) return 0;
+    if (mode === 'bb') return bb;
+    if (mode !== 'all') return 0;
+    const step = bb < 1000 ? 25 : bb < 4000 ? 100 : 500;
+    return Math.max(step, Math.round(bb / 8 / step) * step);
+  }
+  // 고른 앤티 방식·시작 레벨을 구조에 적용 (휴식 제외, 시작 레벨 전은 0)
+  function applyAntes(L, g) {
+    g = g || S.game;
+    let no = 0;
+    L.forEach((l) => {
+      if (l.brk) return;
+      no++;
+      l.ante = g.anteMode && g.anteMode !== 'none' && no >= (g.anteStart || 1) ? anteFor(g.anteMode, l.bb) : 0;
+    });
+    return L;
+  }
 
   // ---------------------------------------------------------------- 상태
   function defaultState() {
@@ -121,11 +142,13 @@
         buyIn: { won: 20000, chips: 20000 },
         rebuy: { on: true, won: 20000, chips: 20000, until: 6 },
         addon: { on: false, won: 20000, chips: 20000 },
-        cash: { sb: 100, bb: 200 },
+        cash: { sb: 100, bb: 200, ante: 0 },
         preset: 'standard',
         startBB: 200,
         levelMin: 0,
         breakMin: 10,
+        anteMode: 'none',     // 'none' | 'bb'(BB 앤티) | 'all'(전원 앤티)
+        anteStart: 1,         // 앤티를 시작하는 레벨 번호
         levels: buildLevels('standard', 20000, 200)
       },
       prefs: { sound: true, vibrate: true, warn: true, wake: true, money: false },
@@ -138,6 +161,7 @@
       handNo: 0,
       hand: null,
       undo: [],
+      lastHand: null,       // 직전 핸드 되돌리기용 (칩 분배 직전 상태 1개만)
       outSeq: 0,
       finished: false
     };
@@ -148,9 +172,12 @@
       if (!raw) return null;
       const s = JSON.parse(raw);
       const d = defaultState();
+      const dCash = Object.assign({}, d.game.cash);
       const m = Object.assign(d, s, { game: Object.assign(d.game, s.game), prefs: Object.assign(d.prefs, s.prefs) });
+      // 중첩 객체는 따로 병합 (예전 저장 데이터에 없는 cash.ante 기본값)
+      m.game.cash = Object.assign(dCash, s.game && s.game.cash);
       // 게임 시작 전이고 직접 편집한 구조가 아니면 최신 프리셋으로 다시 만든다
-      if (!m.started && m.game.preset !== 'custom') m.game.levels = applyTimes(buildLevels(m.game.preset, m.game.buyIn.chips, m.game.startBB), m.game);
+      if (!m.started && m.game.preset !== 'custom') m.game.levels = applyAntes(applyTimes(buildLevels(m.game.preset, m.game.buyIn.chips, m.game.startBB), m.game), m.game);
       return m;
     } catch (e) { return null; }
   }
@@ -178,7 +205,18 @@
     for (let k = i; k < L.length; k++) if (!L[k].brk) return L[k];
     return { sb: 0, bb: 0 };
   }
-  const currentBlinds = () => (isT() ? blindsAt(S.clock.level) : S.game.cash);
+  const anteOn = () => S.game.anteMode === 'bb' || S.game.anteMode === 'all';
+  // 레벨의 앤티 (앤티 없음이면 0)
+  const lvAnte = (l) => (anteOn() && l ? l.ante || 0 : 0);
+  function currentBlinds() {
+    const g = S.game;
+    if (isT()) { const l = blindsAt(S.clock.level); return { sb: l.sb, bb: l.bb, ante: lvAnte(l) }; }
+    return { sb: g.cash.sb, bb: g.cash.bb, ante: anteOn() ? g.cash.ante || 0 : 0 };
+  }
+  // 앤티 표시: BB 앤티 "BB앤티 200" / 전원 앤티 "앤티 25" / 없으면 ''
+  const anteLabel = (ante) => (!(ante > 0) || !anteOn() ? '' : (S.game.anteMode === 'bb' ? 'BB앤티 ' : '앤티 ') + fmt(ante));
+  const anteTag = (ante) => (anteLabel(ante) ? ` <span class="ante-tag">${anteLabel(ante)}</span>` : '');
+  const anteLine = (ante) => (anteLabel(ante) ? `<div class="ante-line">${anteLabel(ante)}</div>` : '');
   function nextBlindLevel() {
     const L = levels();
     for (let k = S.clock.level + 1; k < L.length; k++) if (!L[k].brk) return L[k];
@@ -305,6 +343,8 @@
     if (NATIVE) { try { NATIVE.vibrate(JSON.stringify([].concat(pattern))); } catch (e) { /* 미지원 */ } return; }
     if (navigator.vibrate) { try { navigator.vibrate(pattern); } catch (e) { /* 미지원 */ } }
   }
+  // 버튼을 눌렀을 때 짧은 진동 (햅틱)
+  const tap = () => vibrate(12);
   let wakeLock = null, wakeBusy = false;
   async function keepAwake() {
     if (NATIVE) { NATIVE.keepAwake(!!(S.started && S.prefs.wake)); return; }
@@ -396,12 +436,12 @@
     const no = levelNo(S.clock.level);
     el.innerHTML = L.brk
       ? `<div class="announce-card"><span class="a-ico">${icon('coffee')}</span>
-          <div class="a-text"><div class="a-k">BREAK TIME</div><div class="a-s">${nx ? `휴식 후 ${fmt(nx.sb)} / ${fmt(nx.bb)}` : '잠시 쉬어가요'}</div></div>
+          <div class="a-text"><div class="a-k">BREAK TIME</div><div class="a-s">${nx ? `휴식 후 ${fmt(nx.sb)} / ${fmt(nx.bb)}${anteLabel(lvAnte(nx)) ? ' · ' + anteLabel(lvAnte(nx)) : ''}` : '잠시 쉬어가요'}</div></div>
           <div class="a-v">휴식 ${L.min}분</div></div>`
       : `<div class="announce-card">${resume ? `<span class="a-ico">${icon('play')}</span>` : ''}
           <div class="a-text"><div class="a-k">${resume ? '휴식 끝 · LEVEL ' + no : 'LEVEL ' + no}</div>
             <div class="a-s">${resume ? '자리로 돌아와 게임을 다시 시작하세요' : '블라인드 업 · 다음 핸드부터'}</div></div>
-          <div class="a-v">${fmt(L.sb)} / ${fmt(L.bb)}</div></div>`;
+          <div class="a-v">${fmt(L.sb)} / ${fmt(L.bb)}${anteLabel(lvAnte(L)) ? `<small class="a-ante">${anteLabel(lvAnte(L))}</small>` : ''}</div></div>`;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 6200);
   }
@@ -556,7 +596,19 @@
       <span>휴식 <b>${L.filter((l) => l.brk).length}</b>회</span>
       <span>전체 <b>${fmtDur(sum(L, (l) => l.min))}</b></span>
       <span>시작 <b>${fmt(first.sb)} / ${fmt(first.bb)}</b></span>
+      ${anteOn() ? `<span>앤티 <b>${S.game.anteMode === 'bb' ? 'BB 앤티' : '전원 앤티'} · ${S.game.anteStart > 1 ? S.game.anteStart + '레벨부터' : '처음부터'}</b></span>` : ''}
       ${S.game.preset === 'custom' ? '<span class="tag gold">직접 편집함</span>' : ''}</div>`;
+  }
+  // 앤티 방식 고르기 (토너먼트 · 캐시 공통)
+  const ANTE_HINT = {
+    bb: '빅블라인드가 테이블 전체 앤티를 한 번에 내요 (요즘 대회 표준). 칩이 모자라면 블라인드를 먼저 내요.',
+    all: '모든 플레이어가 핸드마다 조금씩 내요 (BB의 약 1/8).'
+  };
+  function anteModeField() {
+    const m = anteOn() ? S.game.anteMode : 'none';
+    return `<div class="field" style="margin-top:14px"><span class="field-label">앤티</span>
+        <div class="chips-row" style="margin-top:2px">${[['none', '없음'], ['bb', 'BB 앤티'], ['all', '전원 앤티']].map(([v, t]) => `<button class="chip-opt ${m === v ? 'on' : ''}" data-action="ante-mode" data-v="${v}">${t}</button>`).join('')}</div>
+        ${ANTE_HINT[m] ? `<p class="hint" style="margin-top:6px">${ANTE_HINT[m]}</p>` : ''}</div>`;
   }
   function renderStructure(inSettings) {
     const g = S.game;
@@ -572,6 +624,9 @@
       <div class="field" style="margin-top:14px"><span class="field-label">시작 블라인드</span>
         <div class="chips-row" style="margin-top:2px">${[[100, '50 / 100'], [200, '100 / 200'], [400, '200 / 400'], [600, '300 / 600'], [0, '자동 (100BB)']].map(([v, t]) => `<button class="chip-opt ${(g.startBB || 0) === v ? 'on' : ''}" data-action="start-bb" data-v="${v}">${t}</button>`).join('')}</div>
         <p class="hint" style="margin-top:6px">시작 칩 ${fmt(g.buyIn.chips)} = 시작 블라인드의 <b>${Math.round(g.buyIn.chips / ((levels().find((l) => !l.brk) || { bb: 1 }).bb))}BB</b> · 가볍게 할 땐 100 / 200 시작이 무난해요</p></div>
+      ${anteModeField()}
+      ${anteOn() ? `<div class="field" style="margin-top:14px"><span class="field-label">앤티 시작</span>
+        <div class="chips-row" style="margin-top:2px">${[1, 3, 5].map((v) => `<button class="chip-opt ${(g.anteStart || 1) === v ? 'on' : ''}" data-action="ante-start" data-v="${v}">${v}레벨부터</button>`).join('')}</div></div>` : ''}
       <div class="field" style="margin-top:14px"><span class="field-label">레벨 시간</span>
         <div class="chips-row" style="margin-top:2px">${LV_OPTS.map((v) => `<button class="chip-opt ${lvMin === v ? 'on' : ''}" data-action="lv-min" data-v="${v}">${v}분</button>`).join('')}<button class="chip-opt ${otherMin ? 'on' : ''}" data-action="lv-min-custom">${otherMin ? `직접 입력 · ${lvMin}분` : '직접 입력'}</button></div>
         ${hasBrk ? '' : timeHint}</div>
@@ -584,18 +639,19 @@
   }
   function renderLevelEditor() {
     let no = 0;
+    const hasAnte = anteOn();
     const rows = levels().map((l, i) => {
       const cur = S.started && i === S.clock.level ? 'cur' : '';
       const del = `<button class="lv-del" data-action="lv-del" data-i="${i}" aria-label="삭제">${icon('x')}</button>`;
-      // SB/BB 는 쉼표로 보여주려고 text 입력칸 사용
+      // SB/BB/앤티 는 쉼표로 보여주려고 text 입력칸 사용
       const num = (k) => (k === 'min'
         ? `<input class="input" type="number" inputmode="numeric" min="1" data-lv="${i}" data-k="${k}" value="${l[k]}">`
         : `<input class="input" type="text" inputmode="numeric" autocomplete="off" data-lv="${i}" data-k="${k}" value="${fmt(l[k])}">`);
       if (l.brk) return `<div class="lv-row brk ${cur}"><span class="lv-no lv-drag" data-i="${i}" aria-label="끌어서 휴식 위치 옮기기">${icon('grip')}</span><span class="brk-label">${icon('coffee')} 휴식</span>${num('min')}${del}</div>`;
       no++;
-      return `<div class="lv-row ${cur}"><span class="lv-no">${no}</span>${num('sb')}${num('bb')}${num('min')}${del}</div>`;
+      return `<div class="lv-row ${cur}"><span class="lv-no">${no}</span>${num('sb')}${num('bb')}${hasAnte ? num('ante') : ''}${num('min')}${del}</div>`;
     }).join('');
-    return `<div class="lv-table"><div class="lv-head"><span style="text-align:center">레벨</span><span>SB</span><span>BB</span><span>분</span><span></span></div>${rows}</div>
+    return `<div class="lv-table ${hasAnte ? 'has-ante' : ''}"><div class="lv-head"><span style="text-align:center">레벨</span><span>SB</span><span>BB</span>${hasAnte ? '<span>앤티</span>' : ''}<span>분</span><span></span></div>${rows}</div>
       <div class="lv-tools">
         <button class="btn btn-sm" data-action="lv-add">${icon('plus')} 레벨 추가</button>
         <button class="btn btn-sm" data-action="lv-add-break">${icon('coffee')} 휴식 추가</button>
@@ -608,6 +664,8 @@
     return `<h2 class="sec-title">블라인드</h2>
       <div class="grid-2">${numField('스몰 블라인드 (SB)', 'game.cash.sb', c.sb)}${numField('빅 블라인드 (BB)', 'game.cash.bb', c.bb)}</div>
       <div class="chips-row">${opts.map(([s, b]) => `<button class="chip-opt ${c.sb === s && c.bb === b ? 'on' : ''}" data-action="cash-blinds" data-sb="${s}" data-bb="${b}">${fmt(s)} / ${fmt(b)}</button>`).join('')}</div>
+      ${anteModeField()}
+      ${anteOn() ? `<div class="grid-2" style="margin-top:4px">${numField(S.game.anteMode === 'bb' ? 'BB 앤티 (BB가 냄)' : '앤티 (1인당)', 'game.cash.ante', c.ante || 0)}</div>` : ''}
       ${S.started ? '<p class="hint" style="margin-top:10px">바꾼 블라인드는 다음 핸드부터 적용돼요.</p>' : ''}`;
   }
 
@@ -681,10 +739,13 @@
       const cls = i < cur ? 'past' : i === cur ? 'cur' : '';
       return `<button class="lv-item ${cls} ${l.brk ? 'brk' : ''}" data-action="clock-goto" data-i="${i}">
         <span class="n">${l.brk ? '휴식' : 'LV ' + no}</span>
-        <span class="b">${l.brk ? '휴식 시간' : fmt(l.sb) + ' / ' + fmt(l.bb)}</span>
+        <span class="b">${l.brk ? '휴식 시간' : fmt(l.sb) + ' / ' + fmt(l.bb) + anteTag(lvAnte(l))}</span>
         <span class="m">${l.min}분</span></button>`;
     }).join('');
   }
+  // 큰 남은 시간 숫자를 누르면 시작/일시정지 (▶ 버튼과 같은 동작)
+  const clockAria = (c) => `남은 시간 · 눌러서 타이머 ${c.running ? '일시정지' : '시작'}`;
+  const tapHint = (c) => (c.running ? '' : '<div class="tap-hint">숫자를 눌러도 시작·정지돼요</div>');
   function renderClockScreen() {
     if (!isT()) return renderCashStatus();
     const c = S.clock, L = curLevel(), nx = nextBlindLevel(), brk = !!L.brk, bl = blindsAt(c.level);
@@ -695,12 +756,13 @@
         ${!c.running ? '<div class="paused-badge">일시정지</div>' : ''}
         ${brk ? `<div class="break-ico">${icon('coffee')}</div>` : ''}
         <div class="lvl-label">${brk ? 'BREAK TIME · 휴식 중' : 'LEVEL ' + levelNo(c.level)}</div>
-        <div class="time ${c.running ? '' : 'paused'}" data-clock="time">${fmtTime(clockRemain())}</div>
+        <div class="time ${c.running ? '' : 'paused'}" data-clock="time" data-action="clock-toggle" role="button" tabindex="0" aria-label="${clockAria(c)}">${fmtTime(clockRemain())}</div>
+        ${tapHint(c)}
         <div class="progress"><i data-clock="bar"></i></div>
         ${brk
-          ? `<div class="blinds-now"><small>휴식 후 블라인드</small><b>${nx ? fmt(nx.sb) + ' / ' + fmt(nx.bb) : '-'}</b></div>`
-          : `<div class="blinds-now"><small>BLINDS</small><b>${fmt(bl.sb)} / ${fmt(bl.bb)}</b></div>`}
-        <div class="blinds-next">${brk ? '' : nx ? `다음 <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b> · ` : '마지막 레벨 · '}<span data-clock="nextbreak"></span></div>
+          ? `<div class="blinds-now"><small>휴식 후 블라인드</small><b>${nx ? fmt(nx.sb) + ' / ' + fmt(nx.bb) : '-'}</b>${nx ? anteLine(lvAnte(nx)) : ''}</div>`
+          : `<div class="blinds-now"><small>BLINDS</small><b>${fmt(bl.sb)} / ${fmt(bl.bb)}</b>${anteLine(lvAnte(bl))}</div>`}
+        <div class="blinds-next">${brk ? '' : nx ? `다음 <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b>${anteTag(lvAnte(nx))} · ` : '마지막 레벨 · '}<span data-clock="nextbreak"></span></div>
         <div class="clock-ctrls">
           <button class="round-btn" data-action="clock-level" data-d="-1" aria-label="이전 레벨">${icon('prev')}</button>
           <button class="round-btn" data-action="clock-add" data-ms="-60000" aria-label="1분 빼기">−1분</button>
@@ -729,7 +791,7 @@
         <div class="clock-top"><span class="game-name">${esc(S.game.name || '캐시 게임')}</span>
           <button class="btn btn-sm btn-ghost" data-action="focus-on">${icon('full')} 타이머만 보기</button></div>
         <div class="lvl-label">CASH GAME</div>
-        <div class="blinds-now"><small>BLINDS</small><b style="font-size:clamp(56px, min(15vw, 17vh), 150px)">${fmt(c.sb)} / ${fmt(c.bb)}</b></div>
+        <div class="blinds-now"><small>BLINDS</small><b style="font-size:clamp(56px, min(15vw, 17vh), 150px)">${fmt(c.sb)} / ${fmt(c.bb)}</b>${anteLine(currentBlinds().ante)}</div>
         <div class="blinds-next" style="margin-top:12px">경과 시간</div>
         <div class="time" style="font-size:clamp(48px, min(12vw, 13vh), 120px)" data-clock="elapsed"></div>
         <div class="clock-ctrls"><button class="btn btn-gold btn-lg" data-action="nav" data-screen="table">${icon('table')} 테이블로 가기</button></div>
@@ -747,12 +809,12 @@
   }
 
   // ----- 테이블 화면
-  const ACT_LABEL = { fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', sb: 'SB', bb: 'BB', return: '반환' };
+  const ACT_LABEL = { fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', sb: 'SB', bb: 'BB', ante: '앤티', return: '반환' };
   function lastAction(h, id) {
     for (let i = h.log.length - 1; i >= 0; i--) {
       const e = h.log[i];
       if (e.street !== h.street) break;
-      if (e.id === id && e.type !== 'return' && e.type !== 'sb' && e.type !== 'bb') return e;
+      if (e.id === id && e.type !== 'return' && e.type !== 'sb' && e.type !== 'bb' && e.type !== 'ante') return e;
     }
     return null;
   }
@@ -763,12 +825,12 @@
       const L = curLevel(), bl = blindsAt(S.clock.level), run = S.clock.running;
       clock = `<button class="mini-clock ${run ? '' : 'paused'} ${L.brk ? 'brk' : ''}" data-action="clock-toggle" aria-label="타이머 ${run ? '일시정지' : '시작'}">
         <span class="mc-lv">${L.brk ? '휴식' : 'LV ' + levelNo(S.clock.level)}</span>
-        <span class="mc-bl">${fmt(bl.sb)}/${fmt(bl.bb)}</span>
+        <span class="mc-bl">${fmt(bl.sb)}/${fmt(bl.bb)}</span>${anteLabel(lvAnte(bl)) ? `<span class="mc-ante">${anteLabel(lvAnte(bl))}</span>` : ''}
         <span class="mc-time" data-clock="time">${fmtTime(clockRemain())}</span>
         <span class="mc-ico">${icon(run ? 'pause' : 'play')}</span></button>`;
     } else {
       clock = `<div class="mini-clock" style="padding-right:14px"><span class="mc-lv">CASH</span>
-        <span class="mc-bl">${fmt(S.game.cash.sb)}/${fmt(S.game.cash.bb)}</span><span class="mc-time" data-clock="elapsed"></span></div>`;
+        <span class="mc-bl">${fmt(S.game.cash.sb)}/${fmt(S.game.cash.bb)}</span>${anteLabel(currentBlinds().ante) ? `<span class="mc-ante">${anteLabel(currentBlinds().ante)}</span>` : ''}<span class="mc-time" data-clock="elapsed"></span></div>`;
     }
     return `<div class="topbar">${clock}<span class="hand-no">핸드 #${no}</span>
       <button class="btn btn-icon sm btn-ghost" data-action="fullscreen" aria-label="전체 화면">${icon('full')}</button></div>`;
@@ -779,15 +841,15 @@
       const nx = nextBlindLevel();
       return `<div class="table-center center-break"><div class="break-ico">${icon('coffee')}</div>
         <div class="pot-label">BREAK TIME</div><div class="center-blinds" data-clock="time">${fmtTime(clockRemain())}</div>
-        <div class="pot-sub">${nx ? `휴식 후 ${fmt(nx.sb)} / ${fmt(nx.bb)}` : '휴식 중'}</div></div>`;
+        <div class="pot-sub">${nx ? `휴식 후 ${fmt(nx.sb)} / ${fmt(nx.bb)}${anteLabel(lvAnte(nx)) ? ' · ' + anteLabel(lvAnte(nx)) : ''}` : '휴식 중'}</div></div>`;
     }
     if (!h) {
       const bl = currentBlinds();
       return `<div class="table-center"><div class="center-logo">♠</div>
-        <div class="pot-label">BLINDS</div><div class="center-blinds">${fmt(bl.sb)} / ${fmt(bl.bb)}</div></div>`;
+        <div class="pot-label">BLINDS</div><div class="center-blinds">${fmt(bl.sb)} / ${fmt(bl.bb)}</div>${anteLine(bl.ante)}</div>`;
     }
     const seats = Object.values(h.seats);
-    const total = sum(seats, (s) => s.total);
+    const total = E.potTotal(h);   // 앤티 포함
     const streetBets = h.phase === 'betting' ? sum(seats, (s) => s.street) : 0;
     const dealt = [0, 3, 4, 5][h.street];
     const pots = h.phase === 'betting' ? E.computePots(h, true).pots : h.pots || [];
@@ -798,7 +860,7 @@
       <div class="board">${cards}</div>
       <div class="pot-label">POT</div>
       <div class="pot-amount">${fmt(total)}</div>
-      ${streetBets && total > streetBets ? `<div class="pot-sub">가운데 ${fmt(total - streetBets)} · 이번 베팅 ${fmt(streetBets)}</div>` : ''}
+      ${streetBets && total > streetBets ? `<div class="pot-sub">가운데 ${fmt(total - streetBets)} · 베팅 ${fmt(streetBets)}</div>` : ''}
       ${pots.length > 1 ? `<div class="side-pots">${pots.map((p, i) => `<span class="side-pot">${i ? '사이드' + i : '메인'} <b>${fmt(p.amount)}</b></span>`).join('')}</div>` : ''}
     </div>`;
   }
@@ -964,9 +1026,11 @@
   }
   function renderPrePanel() {
     const el = eligible();
+    // '다음 핸드'를 실수로 눌렀을 때 칩 분배 전으로 돌아가는 버튼
+    const revert = S.lastHand ? '<button class="btn btn-sm btn-ghost revert-btn" data-action="hand-revert">↶ 직전 핸드 되돌리기</button>' : '';
     if (el.length < 2) {
       return `<div class="pre"><div class="pre-info"><div class="pre-title">핸드를 시작할 수 없어요</div>
-        <div class="hint" style="margin-top:4px">칩이 있는 플레이어가 2명 이상 앉아 있어야 해요.</div></div>
+        <div class="hint" style="margin-top:4px">칩이 있는 플레이어가 2명 이상 앉아 있어야 해요.</div>${revert}</div>
         <div class="pre-actions"><button class="btn btn-gold btn-lg" data-action="nav" data-screen="players">${icon('users')} 플레이어 관리</button></div></div>`;
     }
     const pos = previewPositions(), bl = currentBlinds();
@@ -977,11 +1041,13 @@
         <div class="pre-pos">
           <span><i class="pos-chip d">D</i><b>${nm(pos.d)}</b></span>
           <span><i class="pos-chip sb">SB</i><b>${nm(pos.sb)}</b> ${fmt(bl.sb)}</span>
-          <span><i class="pos-chip bb">BB</i><b>${nm(pos.bb)}</b> ${fmt(bl.bb)}</span>
+          <span><i class="pos-chip bb">BB</i><b>${nm(pos.bb)}</b> ${fmt(bl.bb)}${bl.ante > 0 && S.game.anteMode === 'bb' ? ` <span class="ante-tag">+ BB앤티 ${fmt(bl.ante)}</span>` : ''}</span>
+          ${bl.ante > 0 && S.game.anteMode === 'all' ? `<span><i class="pos-chip ante">A</i>전원 <b>${fmt(bl.ante)}</b></span>` : ''}
         </div>
         <div class="hint" style="margin-top:6px">좌석을 누르면 딜러 버튼을 옮길 수 있어요</div>
         ${isT() && !S.clock.running ? '<div class="warn-line">● 블라인드 타이머가 멈춰 있어요 — 위 시계를 눌러 시작하세요</div>' : ''}
         ${isT() && curLevel().brk ? '<div class="warn-line">● 지금은 휴식 시간이에요</div>' : ''}
+        ${revert}
       </div>
       <div class="pre-actions">
         <button class="btn btn-lg btn-ghost" data-action="random-button">${icon('shuffle')} 버튼 랜덤</button>
@@ -992,6 +1058,7 @@
     let out = '', st = -1;
     h.log.forEach((e) => {
       if (e.type === 'return') return;
+      if ((e.type === 'sb' || e.type === 'bb') && !e.amount) return;   // 앤티로 올인해 블라인드를 못 낸 경우
       if (e.street !== st) { st = e.street; out += `<span class="log-street">${E.STREETS[st]}</span>`; }
       const p = player(e.id);
       const lab = e.allIn && e.type !== 'sb' && e.type !== 'bb' ? '올인' : ACT_LABEL[e.type];
@@ -1153,7 +1220,7 @@
       <section class="card">
         <h2 class="sec-title">알림 · 화면</h2>
         ${t ? toggleRow('prefs.sound', '레벨업 알림음', '블라인드가 오를 때 소리로 알려줘요', S.prefs.sound) : ''}
-        ${t ? toggleRow('prefs.vibrate', '진동', '블라인드업 · 휴식 때 진동 (안드로이드)', S.prefs.vibrate) : ''}
+        ${toggleRow('prefs.vibrate', '진동', t ? '블라인드업 · 휴식 알림과 버튼을 누를 때 진동 (안드로이드)' : '버튼을 누를 때 진동 (안드로이드)', S.prefs.vibrate)}
         ${toggleRow('prefs.wake', '화면 꺼짐 방지', '게임 중에는 화면이 자동으로 꺼지지 않아요', S.prefs.wake)}
         ${toggleRow('prefs.money', '금액(원) 단위로 표시', '끄면 포인트(P)로 표시해요 · 칩 계산은 똑같아요', S.prefs.money, true)}
         <div class="row wrap" style="margin-top:12px">
@@ -1167,6 +1234,12 @@
           <button class="btn btn-danger-ghost" data-action="new-game">새 게임 시작</button></div>
         <p class="hint" style="margin-top:12px">모든 기록은 이 기기의 브라우저에 자동 저장돼요. 앱을 닫았다 열어도 이어서 진행할 수 있어요.</p>
       </section>
+      <section class="card app-info">
+        <h2 class="sec-title">앱 정보</h2>
+        <div class="info-row"><span>버전</span><b>${APP_VERSION}</b></div>
+        <div class="info-row"><span>개인정보</span><a class="info-link" href="${PRIVACY_URL}" target="_blank" rel="noopener">개인정보처리방침 ›</a></div>
+        <p class="hint" style="margin-top:12px">실제 돈을 거는 도박용 앱이 아니에요. 친선 게임의 블라인드 타이머 · 칩 계산 도구예요.</p>
+      </section>
     </div>`;
   }
 
@@ -1177,7 +1250,7 @@
       const c = S.game.cash;
       return `<div class="focus">${exit}
         <div class="f-level">CASH GAME</div>
-        <div class="f-blinds">${fmt(c.sb)} / ${fmt(c.bb)}</div>
+        <div class="f-blinds">${fmt(c.sb)} / ${fmt(c.bb)}</div>${anteLine(currentBlinds().ante)}
         <div class="f-next">경과 시간</div>
         <div class="f-time small" data-clock="elapsed"></div></div>`;
     }
@@ -1186,10 +1259,12 @@
     return `<div class="focus ${brk ? 'is-break' : ''}">${exit}
       ${!c.running ? '<div class="paused-badge">일시정지</div>' : ''}
       <div class="f-level">${brk ? icon('coffee') + ' BREAK TIME' : 'LEVEL ' + levelNo(c.level)}</div>
-      <div class="f-time time ${c.running ? '' : 'paused'}" data-clock="time">${fmtTime(clockRemain())}</div>
+      <div class="f-time time ${c.running ? '' : 'paused'}" data-clock="time" data-action="clock-toggle" role="button" tabindex="0" aria-label="${clockAria(c)}">${fmtTime(clockRemain())}</div>
+      ${tapHint(c)}
       <div class="progress f-progress"><i data-clock="bar"></i></div>
       <div class="f-blinds">${brk ? (nx ? '<small>휴식 후</small> ' + fmt(nx.sb) + ' / ' + fmt(nx.bb) : '휴식 중') : fmt(bl.sb) + ' / ' + fmt(bl.bb)}</div>
-      <div class="f-next">${!brk && nx ? `다음 <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b> · ` : ''}<span data-clock="nextbreak"></span></div>
+      ${brk ? (nx ? anteLine(lvAnte(nx)) : '') : anteLine(lvAnte(bl))}
+      <div class="f-next">${!brk && nx ? `다음 <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b>${anteTag(lvAnte(nx))} · ` : ''}<span data-clock="nextbreak"></span></div>
       ${S.players.length ? `<div class="f-stats"><span>남은 인원 <b>${alive.length}/${S.players.length}</b></span><span>평균 스택 <b>${fmt(alive.length ? chips / alive.length : 0)}</b></span><span>${W('총 상금', '총 바이인')} <b>${won(sum(S.players, (p) => p.invested))}</b></span></div>` : ''}
       <button class="f-play" data-action="clock-toggle" aria-label="${c.running ? '일시정지' : '시작'}">${icon(c.running ? 'pause' : 'play')}</button>
     </div>`;
@@ -1229,7 +1304,7 @@
     S.screen = isT() ? 'clock' : 'table';
     resetClock();
     S.button = seats[Math.floor(Math.random() * seats.length)] || 1;
-    Object.assign(S, { handNo: 0, hand: null, undo: [], outSeq: 0, finished: false, draft: [] });
+    Object.assign(S, { handNo: 0, hand: null, undo: [], lastHand: null, outSeq: 0, finished: false, draft: [] });
     save();
     render();
     keepAwake();
@@ -1241,9 +1316,14 @@
     const bl = currentBlinds();
     if (!(bl.sb > 0 && bl.bb > 0)) return toast('블라인드 금액을 확인하세요', 'warn');
     const d = buttonPlayer();
-    S.hand = E.newHand({ players: el.map((p) => ({ id: p.id, seat: p.seat, stack: p.stack })), dealerId: d.id, sb: bl.sb, bb: bl.bb, no: S.handNo + 1 });
+    const withAnte = bl.ante > 0 && anteOn();
+    S.hand = E.newHand({
+      players: el.map((p) => ({ id: p.id, seat: p.seat, stack: p.stack })), dealerId: d.id, sb: bl.sb, bb: bl.bb, no: S.handNo + 1,
+      ante: withAnte ? bl.ante : 0, anteMode: withAnte ? S.game.anteMode : 'none'
+    });
     S.button = d.seat;
     S.undo = [];
+    S.lastHand = null;   // 새 핸드를 시작하면 직전 핸드로는 돌아갈 수 없어요
     UI.raiseKey = '';
     UI.raiseOpen = false;
     UI.shownDealt = 0;
@@ -1288,6 +1368,12 @@
   }
   function finishHand() {
     const h = S.hand;
+    if (!h || h.phase !== 'done') return;
+    // 칩을 반영하기 전 상태를 하나만 보관 → '직전 핸드 되돌리기'
+    S.lastHand = {
+      hand: JSON.stringify(h), undo: S.undo.slice(), players: JSON.stringify(S.players),
+      button: S.button, handNo: S.handNo, outSeq: S.outSeq, finished: S.finished
+    };
     h.ring.forEach((id) => { const p = player(id); if (p) p.stack = h.final[id]; });
     S.handNo = h.no;
     const dealer = player(h.dealerId);
@@ -1300,6 +1386,28 @@
     render();
     UI.bustQueue = h.ring.filter((id) => h.final[id] === 0).sort((a, b) => h.seats[a].start - h.seats[b].start);
     nextBust();
+  }
+  // 직전 핸드의 칩 분배 전(결과 화면)으로 되돌리기 — 그 뒤의 리바이 · 탈락 처리도 함께 취소
+  async function revertHand() {
+    if (!S.lastHand || S.hand) return;
+    closeModal();
+    if (!(await confirmBox({ title: '직전 핸드로 돌아갈까요?', body: '칩 분배 전 상태로 돌아가요. 그 뒤에 한 리바이·탈락 처리도 함께 취소돼요.', ok: '되돌리기' }))) return;
+    const lh = S.lastHand;
+    if (!lh || S.hand) return;
+    S.players = JSON.parse(lh.players);
+    Object.assign(S, { button: lh.button, handNo: lh.handNo, outSeq: lh.outSeq, finished: lh.finished });
+    S.hand = JSON.parse(lh.hand);
+    S.undo = (lh.undo || []).slice();
+    S.lastHand = null;
+    UI.bustQueue = [];
+    closeModal();
+    UI.raiseKey = '';
+    UI.raiseOpen = false;
+    UI.activePot = 0;
+    UI.shownDealt = 5;
+    save();
+    render();
+    toast('직전 핸드 결과 화면으로 돌아왔어요', 'ok');
   }
   function eliminate(p) {
     p.status = 'out';
@@ -1504,7 +1612,14 @@
     },
 
     // 새 게임 설정
-    'set-mode'(d) { S.game.mode = d.mode; resetClock(); save(); render(); },
+    'set-mode'(d) {
+      const g = S.game;
+      g.mode = d.mode;
+      if (!isT() && anteOn() && !(g.cash.ante > 0)) g.cash.ante = anteFor(g.anteMode, g.cash.bb);
+      resetClock();
+      save();
+      render();
+    },
     'draft-del'(d) {
       S.draft.splice(+d.i, 1);
       save();
@@ -1518,7 +1633,7 @@
       if (S.started && !(await confirmBox({ title: '시작 블라인드를 바꿀까요?', body: '블라인드 구조가 새로 만들어져요. 현재 레벨 번호는 유지돼요.' }))) return;
       S.game.startBB = v;
       if (S.game.preset === 'custom') S.game.preset = 'standard';
-      S.game.levels = applyTimes(buildLevels(S.game.preset, S.game.buyIn.chips, v));
+      S.game.levels = applyAntes(applyTimes(buildLevels(S.game.preset, S.game.buyIn.chips, v)));
       if (!S.started) resetClock(); else S.clock.level = Math.min(S.clock.level, levels().length - 1);
       save();
       render();
@@ -1527,19 +1642,54 @@
       if (S.started && !(await confirmBox({ title: `${PRESETS[d.k].label} 구조로 바꿀까요?`, body: '지금 블라인드 구조가 새 프리셋으로 바뀌어요. 현재 레벨 번호는 유지돼요.' }))) return;
       S.game.preset = d.k;
       S.game.levelMin = 0; // 프리셋 레벨 시간 사용 (휴식 시간은 유지)
-      S.game.levels = applyTimes(buildLevels(d.k, S.game.buyIn.chips, S.game.startBB));
+      S.game.levels = applyAntes(applyTimes(buildLevels(d.k, S.game.buyIn.chips, S.game.startBB)));
       if (!S.started) resetClock();
       else { S.clock.level = Math.min(S.clock.level, levels().length - 1); }
       save();
       render();
     },
-    'cash-blinds'(d) { S.game.cash = { sb: +d.sb, bb: +d.bb }; save(); render(); },
+    'cash-blinds'(d) {
+      const c = S.game.cash, oldBB = c.bb;
+      c.sb = +d.sb;
+      c.bb = +d.bb;
+      syncCashAnte(oldBB);
+      save();
+      render();
+    },
+    // 앤티 방식 (토너먼트: 구조 전체에 바로 반영 / 캐시: 앤티 금액 자동 채움)
+    async 'ante-mode'(d) {
+      const g = S.game, v = d.v === 'bb' || d.v === 'all' ? d.v : 'none';
+      if (v === (anteOn() ? g.anteMode : 'none')) return;
+      if (isT()) {
+        if (S.started && !(await confirmBox({ title: '앤티 방식을 바꿀까요?', body: '블라인드 구조의 앤티 금액이 새로 계산돼요. 다음 핸드부터 적용돼요.' }))) return;
+        g.anteMode = v;
+        applyAntes(levels());
+      } else {
+        const prev = anteOn() ? g.anteMode : 'none';
+        g.anteMode = v;
+        // 비어 있거나 이전 방식의 자동 금액 그대로면 새 방식에 맞게 채운다
+        if (v !== 'none' && (!(g.cash.ante > 0) || g.cash.ante === anteFor(prev, g.cash.bb))) g.cash.ante = anteFor(v, g.cash.bb);
+      }
+      save();
+      render();
+    },
+    async 'ante-start'(d) {
+      const v = Math.max(1, +d.v || 1);
+      if (v === (S.game.anteStart || 1)) return;
+      if (S.started && !(await confirmBox({ title: `앤티를 ${v}레벨부터 받을까요?`, body: '블라인드 구조의 앤티 금액이 새로 계산돼요. 다음 핸드부터 적용돼요.' }))) return;
+      S.game.anteStart = v;
+      applyAntes(levels());
+      save();
+      render();
+    },
     'lv-add'() {
       const L = levels();
       const last = L.slice().reverse().find((l) => !l.brk) || { sb: 50, bb: 100, min: 15 };
       const idx = LADDER.findIndex((x) => x[1] > last.bb);
       const [sb, bb] = idx >= 0 ? LADDER[idx] : [last.sb * 2, last.bb * 2];
-      L.push({ sb, bb, min: S.game.levelMin > 0 ? S.game.levelMin : last.min });
+      const no = L.filter((l) => !l.brk).length + 1;
+      const ante = anteOn() && no >= (S.game.anteStart || 1) ? anteFor(S.game.anteMode, bb) : 0;
+      L.push({ sb, bb, ante, min: S.game.levelMin > 0 ? S.game.levelMin : last.min });
       S.game.preset = 'custom';
       save();
       render();
@@ -1565,6 +1715,7 @@
     // 타이머
     'clock-toggle'() {
       if (!isT()) return;
+      tap();
       const c = S.clock;
       if (c.running) {
         c.remain = Math.max(0, c.endsAt - Date.now());
@@ -1589,14 +1740,14 @@
       save();
       render();
       const L = curLevel();
-      toast(L.brk ? '휴식 시간' : `LEVEL ${levelNo(S.clock.level)} · ${fmt(L.sb)} / ${fmt(L.bb)}`);
+      toast(L.brk ? '휴식 시간' : `LEVEL ${levelNo(S.clock.level)} · ${fmt(L.sb)} / ${fmt(L.bb)}${anteLabel(lvAnte(L)) ? ' · ' + anteLabel(lvAnte(L)) : ''}`);
     },
     'clock-add'(d) { setRemain(clamp(clockRemain() + +d.ms, 0, 6 * 3600000)); save(); updateClock(); },
     async 'clock-goto'(d) {
       const i = +d.i;
       if (i === S.clock.level) return;
       const L = levels()[i];
-      if (!(await confirmBox({ title: `${L.brk ? '휴식' : 'LEVEL ' + levelNo(i)}로 이동할까요?`, body: L.brk ? '' : `블라인드 ${fmt(L.sb)} / ${fmt(L.bb)} · 시간은 처음부터 시작해요` }))) return;
+      if (!(await confirmBox({ title: `${L.brk ? '휴식' : 'LEVEL ' + levelNo(i)}로 이동할까요?`, body: L.brk ? '' : `블라인드 ${fmt(L.sb)} / ${fmt(L.bb)}${anteLabel(lvAnte(L)) ? ' · ' + anteLabel(lvAnte(L)) : ''} · 시간은 처음부터 시작해요` }))) return;
       gotoLevel(i);
       save();
       render();
@@ -1610,7 +1761,7 @@
     },
 
     // 테이블
-    'hand-start': startHand,
+    'hand-start'() { tap(); startHand(); },
     'random-button'() {
       const el = eligible();
       if (el.length < 2) return;
@@ -1634,9 +1785,10 @@
       }
       if (!h.seats[p.id]) openPlayerSheet(p.id);
     },
-    act(d) { doAct(d.type); },
+    act(d) { tap(); doAct(d.type); },
     'raise-main'() {
       if (!wide() && !UI.raiseOpen) { UI.raiseOpen = true; renderPanelOnly(); return; }
+      tap();
       doAct('raise', UI.raiseTo);
     },
     'raise-close'() { UI.raiseOpen = false; renderPanelOnly(); },
@@ -1669,15 +1821,17 @@
       render();
     },
     'pot-focus'(d) { UI.activePot = +d.i; render(); },
-    'toggle-winner'(d) { UI.activePot = +d.i; toggleWinner(+d.i, d.id); },
+    'toggle-winner'(d) { tap(); UI.activePot = +d.i; toggleWinner(+d.i, d.id); },
     'sd-confirm'() {
+      tap();
       const snap = JSON.stringify(S.hand);
       try { E.settle(S.hand, S.hand.sel); } catch (e) { S.hand = JSON.parse(snap); return toast(e.message, 'warn'); }
       S.undo.push(snap);
       save();
       render();
     },
-    'hand-next': finishHand,
+    'hand-next'() { tap(); finishHand(); },
+    'hand-revert': revertHand,
 
     // 탈락 / 칩 소진
     'bust-out'() { const p = player(UI.sheetId); eliminate(p); closeModal(); save(); render(); nextBust(); },
@@ -1865,6 +2019,13 @@
     const w = Number($('#np-won').value);
     $('#np-chips').textContent = w > 0 ? `→ ${fmt(w * chipRatio())}칩` : '';
   }
+  // 캐시: BB가 바뀌었을 때 앤티가 이전 BB 기준 자동 금액이면 새 BB에 맞춰 바꾼다
+  function syncCashAnte(oldBB) {
+    const g = S.game, c = g.cash;
+    if (!anteOn() || c.bb === oldBB || c.ante !== anteFor(g.anteMode, oldBB)) return;
+    c.ante = anteFor(g.anteMode, c.bb);
+    $$('[data-bind="game.cash.ante"]').forEach((el) => { el.value = c.ante; });
+  }
   function setRaise(v) {
     const h = S.hand, L = h && E.legal(h);
     if (!L || !L.canRaise) return;
@@ -1886,6 +2047,7 @@
       if (t.value === '' || !Number.isFinite(v) || v < 0) { t.value = getPath(S, path); return toast('올바른 숫자를 입력하세요', 'warn'); }
     } else v = t.value.trim();
     const old = getPath(S, path);
+    const oldCashBB = S.game.cash.bb;
     setPath(S, path, v);
     const g = S.game;
     const sync = (p) => $$(`[data-bind="${p}"]`).forEach((el) => { el.value = getPath(S, p); });
@@ -1899,7 +2061,7 @@
         if (g.rebuy.chips === old) { g.rebuy.chips = v; sync('game.rebuy.chips'); }
         if (g.addon.chips === old) { g.addon.chips = v; sync('game.addon.chips'); }
         if (g.preset !== 'custom' && v > 0) {
-          g.levels = applyTimes(buildLevels(g.preset, v, g.startBB));
+          g.levels = applyAntes(applyTimes(buildLevels(g.preset, v, g.startBB)));
           resetClock();
           const sec = $('#sec-blinds');
           if (sec && isT()) sec.innerHTML = renderStructure(false);
@@ -1907,6 +2069,7 @@
       }
     }
     if (path === 'game.cash.sb' && v > 0) { g.cash.bb = v * 2; sync('game.cash.bb'); }
+    if (path === 'game.cash.sb' || path === 'game.cash.bb') syncCashAnte(oldCashBB);
     if (path.indexOf('game.cash') === 0) {
       $$('[data-action="cash-blinds"]').forEach((b) => b.classList.toggle('on', +b.dataset.sb === g.cash.sb && +b.dataset.bb === g.cash.bb));
     }
@@ -1918,16 +2081,22 @@
   function onLevelEdit(t) {
     const i = +t.dataset.lv, k = t.dataset.k, lv = levels()[i];
     if (!lv) return;
-    const show = (key) => (key === 'min' ? lv[key] : fmt(lv[key])); // SB/BB 는 쉼표 표시
+    const show = (key) => (key === 'min' ? lv[key] : fmt(lv[key] || 0)); // SB/BB/앤티 는 쉼표 표시
     const v = Number(t.value.replace(/[^\d]/g, ''));
-    if (!(v > 0)) { t.value = show(k); return toast('0보다 큰 숫자를 입력하세요', 'warn'); }
-    const oldMin = lv.min;
+    if (k === 'ante' ? !(v >= 0) : !(v > 0)) { t.value = show(k); return toast('0보다 큰 숫자를 입력하세요', 'warn'); }
+    const oldMin = lv.min, oldBB = lv.bb;
     lv[k] = v;
     t.value = show(k);
     if (k === 'sb') {
       lv.bb = v * 2;
       const bbIn = $(`[data-lv="${i}"][data-k="bb"]`);
       if (bbIn) bbIn.value = fmt(lv.bb);
+    }
+    // 앤티가 이전 BB 기준 자동 금액이었으면 새 BB에 맞춰 바꾼다
+    if (k !== 'ante' && lv.bb !== oldBB && anteOn() && lv.ante > 0 && lv.ante === anteFor(S.game.anteMode, oldBB)) {
+      lv.ante = anteFor(S.game.anteMode, lv.bb);
+      const anIn = $(`[data-lv="${i}"][data-k="ante"]`);
+      if (anIn) anIn.value = fmt(lv.ante);
     }
     if (k === 'min') {
       if (!S.started && i === 0) resetClock();
@@ -1993,6 +2162,12 @@
     else if (t.matches && t.matches('[data-raise-input]')) t.blur();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && UI.focus) ACTIONS['focus-off'](); });
+  // role="button" 으로 만든 요소(타이머 숫자)도 키보드 Enter · Space 로 누를 수 있게
+  document.addEventListener('keydown', (e) => {
+    if ((e.key !== 'Enter' && e.key !== ' ') || UI.modal) return;
+    const t = e.target;
+    if (t && t.matches && t.matches('[role="button"][data-action]')) { e.preventDefault(); t.click(); }
+  });
   document.addEventListener('toggle', (e) => {
     if (e.target.matches && e.target.matches('details.struct-details')) UI.structOpen = e.target.open;
   }, true);

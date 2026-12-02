@@ -48,7 +48,8 @@ base64 -w0 holdem-upload.jks
 1. [Play Console](https://play.google.com/console) 개발자 계정 만들기 (등록비 25달러, 본인 인증)
 2. 앱 만들기 → 앱 이름 `docs/store-listing.md` 참고, 무료, 앱
 3. **앱 콘텐츠** 작성
-   - 개인정보처리방침 URL: `docs/store-listing.md` 의 문구를 GitHub Pages 등에 올린 주소
+   - 개인정보처리방침 URL: `https://minani99.github.io/holdem-manager/privacy.html`
+     (저장소 루트의 `privacy.html` — GitHub Pages 가 켜져 있어야 열려요. 제출 전에 브라우저로 주소가 열리는지 확인하세요)
    - 데이터 보안: 수집 없음 · 공유 없음
    - 콘텐츠 등급(IARC): `docs/store-listing.md` 의 답변 가이드 참고
    - 광고: 없음 / 타깃 연령: 18세 이상 권장 (카드 게임 도구)
