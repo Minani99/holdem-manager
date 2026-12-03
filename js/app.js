@@ -8,6 +8,9 @@
   const TPL_KEY = 'holdem-manager:templates';   // '내 블라인드 구조' (게임 기록과 따로 보관 · 새 게임에도 유지)
   const TPL_MAX = 20;
   const PAY_MAX = 10;                            // 시상 순위 최대 개수
+  const PAY_AMT_MAX = 999999999;                 // 고정 금액 시상 한 순위 최대 금액
+  const PRIZE_LEN = 20;                          // 상품 시상 문구 최대 글자 수
+  const PAY_MODES = [['pct', '비율 %'], ['fixed', '고정 금액'], ['prize', '상품']];
   const APP_VERSION = '1.0.0';
   const PRIVACY_URL = 'https://minani99.github.io/holdem-manager/privacy.html';
   const COLORS = ['#f6c350', '#5b9dff', '#3ddc84', '#ff6b73', '#b28cff', '#ff8fc8', '#2fd3c4', '#ff9b4a', '#a3e05c', '#5fd0ff'];
@@ -157,7 +160,8 @@
         anteMode: 'none',     // 'none' | 'bb'(BB 앤티) | 'all'(전원 앤티)
         anteStart: 1,         // 앤티를 시작하는 레벨 번호
         levels: buildLevels('standard', 20000, 200),
-        payout: { auto: true, pcts: [] },   // 시상 비율 (auto: 엔트리 수에 따라 자동 / 아니면 pcts 사용)
+        // 시상: mode 'pct'(비율 · auto 면 엔트리 수에 따라 자동, 아니면 pcts) / 'fixed'(순위별 고정 금액) / 'prize'(순위별 상품 문구)
+        payout: { mode: 'pct', auto: true, pcts: [], fixed: [], prizes: [] },
         templateName: ''      // 마지막으로 불러온 '내 구조' 이름 (칩 on 표시용)
       },
       prefs: { sound: true, vibrate: true, warn: true, wake: true, money: false },
@@ -174,12 +178,20 @@
       finished: false
     };
   }
-  // 시상 비율 설정 정리: 직접 설정인데 비율이 없거나 이상하면 자동으로 되돌린다
+  // 고정 금액 · 상품 문구 한 칸 정리 (이상한 값은 0 / '')
+  const cleanAmt = (x) => { const v = Math.round(Number(x)); return v > 0 && v <= PAY_AMT_MAX ? v : 0; };
+  const cleanPrize = (x) => String(x == null ? '' : x).trim().slice(0, PRIZE_LEN);
+  // 시상 설정 정리: 직접 설정인데 비율이 없거나 이상하면 자동으로, 고정 금액 · 상품 목록이 비면 비율 방식으로 되돌린다
+  // (예전 저장 데이터에는 mode 가 없어서 'pct')
   function cleanPayout(v) {
     const o = v && typeof v === 'object' ? v : {};
     const pcts = Array.isArray(o.pcts) ? o.pcts.map(pctRound).filter((x) => x > 0 && x <= 100).slice(0, PAY_MAX) : [];
     const auto = o.auto !== false || !pcts.length;
-    return { auto, pcts: auto ? [] : pcts };
+    const fixed = Array.isArray(o.fixed) ? o.fixed.map(cleanAmt).filter((x) => x > 0).slice(0, PAY_MAX) : [];
+    const prizes = Array.isArray(o.prizes) ? o.prizes.map(cleanPrize).filter(Boolean).slice(0, PAY_MAX) : [];
+    let mode = PAY_MODES.some(([k]) => k === o.mode) ? o.mode : 'pct';
+    if ((mode === 'fixed' && !fixed.length) || (mode === 'prize' && !prizes.length)) mode = 'pct';
+    return { mode, auto, pcts: auto ? [] : pcts, fixed, prizes };
   }
   function load() {
     try {
@@ -373,6 +385,22 @@
     if (is100(sum(pcts, (x) => Number(x) || 0))) out[0] += pool - sum(out, (x) => x);
     return out;
   }
+  const payMode = () => (S.game.payout && S.game.payout.mode) || 'pct';
+  // 순위별 시상 (표시용 공통): [{ place, label, amount, pct? }]
+  //   비율 · 고정 금액: amount = 숫자, label = won(amount) (비율은 pct 도 함께)
+  //   상품: amount = null, label = 상품 문구
+  // 시상 인원 = 이 배열 길이
+  function prizePlaces() {
+    const pay = S.game.payout || {}, mode = payMode();
+    if (mode === 'fixed') return (pay.fixed || []).map((a, i) => ({ place: i + 1, label: won(a), amount: a }));
+    if (mode === 'prize') return (pay.prizes || []).map((t, i) => ({ place: i + 1, label: t, amount: null }));
+    const pcts = payoutPcts(), amts = payoutAmounts(prizePool(), pcts);
+    return pcts.map((pc, i) => ({ place: i + 1, label: won(amts[i]), amount: amts[i], pct: pc }));
+  }
+  // 시상이 실제로 있는 순위인지 (비율로 계산한 금액이 0이면 없음으로 본다)
+  const hasPrize = (pl) => !!pl && (pl.amount == null ? !!pl.label : pl.amount > 0);
+  // 고정 금액 · 상품 순위 수 기본값: 지금 엔트리 기준 자동 단계표 (엔트리 2명 미만이면 3순위)
+  const defaultPlaces = () => (entryCount() < 2 ? 3 : autoPcts(entryCount()).length);
   const rankOf = (p) => standings().indexOf(p) + 1;
   // 결과 문구용 날짜 (게임 이름이 없을 때)
   function gameTitle() {
@@ -1346,35 +1374,87 @@
           ${seated().length >= 2 ? `<button class="btn btn-ghost" data-action="seat-shuffle">${icon('shuffle')} 자리 섞기</button>` : ''}
           <button class="btn btn-gold" data-action="add-player">${icon('plus')} 참가 추가</button></div></div>`;
   }
-  // 시상 카드 (보기 / 비율 수정)
+  // 시상 방식별 이름 · 수정 버튼 문구 · 안내
+  const PAY_WORD = { pct: '비율', fixed: '금액', prize: '상품' };
+  const payModeNote = (mode) => (mode === 'fixed' ? '참가 인원과 상관없이 정한 금액을 줘요'
+    : mode === 'prize' ? '순위별로 정한 상품을 줘요' : `${W('상금 풀', '총 포인트')}을 정한 비율대로 나눠요`);
+  // 시상 방식 선택 칩 [비율 %][고정 금액][상품] — 누르면 그 방식 편집 상태로
+  const payModeChips = (cur) => `<div class="chips-row pay-modes" role="group" aria-label="시상 방식">${PAY_MODES.map(([k, t]) =>
+    `<button class="chip-opt ${cur === k ? 'on' : ''}" data-action="pay-mode" data-v="${k}" aria-pressed="${cur === k}">${t}</button>`).join('')}</div>`;
+  // 고정 금액 합계가 상금 풀(총 포인트)보다 크면 안내 (저장은 막지 않음 · 참가자가 없어 풀이 0이면 생략)
+  const fixedOverNote = (total, pool) => (pool > 0 && total > pool ? `${W('상금 풀', '총 포인트')}(${won(pool)})보다 많아요` : '');
+  // 시상 카드 (보기 / 수정)
   function payoutCard() {
-    const pool = prizePool(), pay = S.game.payout;
+    const pool = prizePool(), pay = S.game.payout, mode = payMode();
     if (UI.payEdit) return payoutEditor(pool);
-    const pcts = payoutPcts(), amts = payoutAmounts(pool, pcts);
-    const rows = pcts.map((pc, i) => `<div class="pay-row ${i === 0 ? 'first' : ''}"><span class="pay-rk">${i + 1}등</span><span class="pay-pc">${pc}%</span><b class="pay-amt">${won(amts[i])}</b></div>`).join('');
-    const over = !pay.auto && pcts.length > S.players.length ? `<div class="warn-line">● 시상 순위(${pcts.length}등)가 참가 인원(${S.players.length}명)보다 많아요</div>` : '';
+    const places = prizePlaces();
+    const rows = places.map((pl, i) => {
+      const head = `<div class="pay-row ${i === 0 ? 'first' : ''} ${pl.amount == null ? 'text' : ''}"><span class="pay-rk">${pl.place}등</span>`;
+      if (pl.amount == null) return `${head}<b class="pay-prize">${esc(pl.label)}</b></div>`;
+      return `${head}<span class="pay-pc">${pl.pct != null ? pl.pct + '%' : ''}</span><b class="pay-amt">${pl.label}</b></div>`;
+    }).join('');
+    const manual = mode !== 'pct' || !pay.auto;
+    const warns = [];
+    if (manual && S.players.length && places.length > S.players.length) warns.push(`시상 순위(${places.length}등)가 참가 인원(${S.players.length}명)보다 많아요`);
+    const total = mode === 'fixed' ? sum(places, (pl) => pl.amount) : 0;
+    if (mode === 'fixed' && fixedOverNote(total, pool)) warns.push(`고정 금액 합계(${won(total)})가 ${fixedOverNote(total, pool)}`);
+    const note = mode === 'pct' ? (pay.auto ? '참가 인원에 따라 자동으로 바뀌어요' : '직접 정한 비율이에요')
+      : mode === 'fixed' ? `${payModeNote(mode)} · 합계 ${won(total)}` : payModeNote(mode);
     return `<section class="card pay-card">
       <div class="card-title"><span class="ct-name">${icon('trophy')} 시상</span><span class="row ct-tools">
-        ${pay.auto ? '' : '<button class="btn btn-sm btn-ghost" data-action="pay-auto">자동으로</button>'}
-        <button class="btn btn-sm" data-action="pay-edit">비율 수정</button></span></div>
+        ${mode === 'pct' && !pay.auto ? '<button class="btn btn-sm btn-ghost" data-action="pay-auto">자동으로</button>' : ''}
+        <button class="btn btn-sm" data-action="pay-edit">${PAY_WORD[mode]} 수정</button></span></div>
+      ${payModeChips(mode)}
       ${rows ? `<div class="pay-list">${rows}</div>` : '<div class="empty-note">참가자가 2명 이상이면 시상 금액이 계산돼요</div>'}
-      ${over}
-      <p class="hint" style="margin-top:10px">${pay.auto ? '참가 인원에 따라 자동으로 바뀌어요' : '직접 정한 비율이에요'} · ${W('상금 풀', '총 포인트')} ${won(pool)}</p></section>`;
+      ${warns.map((w) => `<div class="warn-line">● ${w}</div>`).join('')}
+      <p class="hint" style="margin-top:10px">${note} · ${W('상금 풀', '총 포인트')} ${won(pool)}</p></section>`;
   }
-  // 수정 중인 비율 점검: 빈 순위 없이 합계 100 이어야 저장 가능
-  function payDraftState(d) {
+  // 편집 시작 값: 저장된 설정이 있으면 그대로, 고정 금액 · 상품을 처음 고르면 기본 순위 수만큼 빈 칸
+  function payDraftInit(mode) {
+    const pay = S.game.payout || {};
+    if (mode === 'fixed') return pay.fixed && pay.fixed.length ? pay.fixed.slice() : Array(defaultPlaces()).fill(0);
+    if (mode === 'prize') return pay.prizes && pay.prizes.length ? pay.prizes.slice() : Array(defaultPlaces()).fill('');
+    if (!pay.auto && pay.pcts && pay.pcts.length) return pay.pcts.slice();
+    const cur = payoutPcts();
+    return cur.length ? cur : [100];
+  }
+  const payDraft = () => (UI.payEdit ? UI.payEdit.d[UI.payEdit.mode] : null);
+  // 수정 중인 시상 점검: 빈 순위가 없어야 저장 가능 (비율은 합계 100 도 필요, 고정 금액은 풀보다 많아도 안내만)
+  function payDraftState(mode, d) {
+    if (mode === 'fixed') {
+      const total = sum(d, (x) => x);
+      if (d.some((x) => !(x > 0))) return { total, ok: false, msg: '<span class="minus">비어 있는 순위가 있어요 — 금액을 입력하세요</span>' };
+      const over = fixedOverNote(total, prizePool());
+      return { total, ok: true, msg: `합계 <b>${won(total)}</b>${over ? ` <span class="pay-over">· ${over}</span>` : ''}` };
+    }
+    if (mode === 'prize') {
+      if (d.some((x) => !cleanPrize(x))) return { total: 0, ok: false, msg: '<span class="minus">비어 있는 순위가 있어요 — 상품을 입력하세요</span>' };
+      return { total: 0, ok: true, msg: `<b>${d.length}개</b> 순위에 상품을 줘요` };
+    }
     const total = sum(d, (x) => x);
     if (d.some((x) => !(x > 0))) return { total, ok: false, msg: '<span class="minus">비어 있는 순위가 있어요 — 비율을 입력하세요</span>' };
     if (!is100(total)) return { total, ok: false, msg: `<span class="minus">합계 <b>${pctRound(total)}%</b> — 100%가 되어야 저장할 수 있어요</span>` };
     return { total, ok: true, msg: '합계 <b>100%</b>' };
   }
+  // 순위 한 줄 입력칸 (비율: 숫자 % · 고정 금액: 쉼표 표시 숫자 · 상품: 자유 문구)
+  function payEditInput(mode, x, i) {
+    const rk = `${i + 1}등`;
+    if (mode === 'fixed') return `<span class="pay-input"><input class="input" type="text" inputmode="numeric" autocomplete="off" maxlength="11" data-pay-i="${i}" value="${x > 0 ? fmt(x) : ''}" placeholder="금액" aria-label="${rk} 금액"><i>${unit()}</i></span>`;
+    if (mode === 'prize') return `<span class="pay-input text"><input class="input" type="text" autocomplete="off" maxlength="${PRIZE_LEN}" data-pay-i="${i}" value="${esc(x)}" placeholder="예: 치킨 기프티콘" aria-label="${rk} 상품"></span>`;
+    return `<span class="pay-input"><input class="input" type="number" inputmode="decimal" min="0.1" max="100" step="0.1" data-pay-i="${i}" value="${x > 0 ? x : ''}" aria-label="${rk} 비율"><i>%</i></span>`;
+  }
   function payoutEditor(pool) {
-    const d = UI.payEdit, st = payDraftState(d), amts = payoutAmounts(pool, d);
-    const rows = d.map((pc, i) => `<div class="pay-edit-row"><span class="pay-rk">${i + 1}등</span>
-        <span class="pay-input"><input class="input" type="number" inputmode="decimal" min="0.1" max="100" step="0.1" data-pay-i="${i}" value="${pc > 0 ? pc : ''}" aria-label="${i + 1}등 비율"><i>%</i></span>
-        <b class="pay-amt" data-pay-amt="${i}">${won(amts[i])}</b></div>`).join('');
+    const mode = UI.payEdit.mode, d = payDraft(), st = payDraftState(mode, d), pay = S.game.payout;
+    const amts = mode === 'pct' ? payoutAmounts(pool, d) : [];
+    const rows = d.map((x, i) => `<div class="pay-edit-row ${mode === 'pct' ? '' : 'wide'}"><span class="pay-rk">${i + 1}등</span>
+        ${payEditInput(mode, x, i)}
+        ${mode === 'pct' ? `<b class="pay-amt" data-pay-amt="${i}">${won(amts[i])}</b>` : ''}</div>`).join('');
+    // 다른 방식에서 비율로 바꾸는 중이거나 직접 정한 비율이면 '자동으로' 도 고를 수 있게
+    const autoBtn = mode === 'pct' && (payMode() !== 'pct' || !pay.auto) ? '<button class="btn btn-sm btn-ghost" data-action="pay-auto">자동으로</button>' : '';
     return `<section class="card pay-card editing">
-      <div class="card-title"><span class="ct-name">${icon('trophy')} 시상 비율 수정</span></div>
+      <div class="card-title"><span class="ct-name">${icon('trophy')} 시상 ${PAY_WORD[mode]} 수정</span>${autoBtn ? `<span class="row ct-tools">${autoBtn}</span>` : ''}</div>
+      ${payModeChips(mode)}
+      <p class="hint pay-mode-note">${payModeNote(mode)}</p>
       <div class="pay-list">${rows}</div>
       <div class="row wrap" style="margin-top:12px">
         <button class="btn btn-sm" data-action="pay-add" ${d.length >= PAY_MAX ? 'disabled' : ''}>${icon('plus')} 순위 추가</button>
@@ -1403,24 +1483,28 @@
       ${locked ? '<p class="srow-note">핸드 진행 중이에요 · 핸드가 끝나면 처리할 수 있어요</p>' : ''}</div>`;
   }
   // 탈락 한 줄: 순위 · 이름 · 엔트리 횟수 · 시상 배지 (+ 리엔트리)
-  function outRow(p, amts) {
-    const g = S.game, rk = rankOf(p), prize = amts[rk - 1] || 0;
+  function outRow(p, places) {
+    const g = S.game, rk = rankOf(p), pl = places[rk - 1];
     const canRe = g.rebuy.on && rebuyOpen();
     return `<div class="srow out">
       <button class="srow-main" data-action="player-sheet" data-id="${p.id}">
         <span class="rank-no">${rk}<small>위</small></span>
         <span class="avatar sm" style="--c:${p.color}">${esc(initial(p.name))}</span>
         <span class="pinfo"><span class="pname">${esc(p.name)}</span><span class="psub">엔트리 ${entryOf(p)}회 · ${won(p.invested)}</span></span>
-        ${prize > 0 ? `<span class="prize-badge"><small>시상</small>${won(prize)}</span>` : ''}</button>
+        ${hasPrize(pl) ? `<span class="prize-badge ${pl.amount == null ? 'text' : ''}" title="${esc(pl.label)}"><small>시상</small><span class="pb-v">${esc(pl.label)}</span></span>` : ''}</button>
       ${canRe ? `<div class="srow-acts"><button class="sbtn gold" data-action="s-reenter" data-id="${p.id}">리엔트리 · ${won(g.buyIn.won)}</button></div>` : ''}</div>`;
   }
   // 게임이 끝났을 때 맨 위 결과 카드
   function resultCard() {
-    const list = standings(), champ = list[0], pcts = payoutPcts(), amts = payoutAmounts(prizePool(), pcts);
+    const list = standings(), champ = list[0], places = prizePlaces();
     const re = reentryCount();
-    const rows = list.slice(0, Math.max(1, pcts.length)).map((p, i) => `<div class="result-row ${i === 0 ? 'first' : ''}"><span class="rk">${i + 1}</span>
+    const rows = list.slice(0, Math.max(1, places.length)).map((p, i) => {
+      const pl = places[i];
+      const v = !hasPrize(pl) ? '–' : pl.amount == null ? esc(pl.label) : `${pl.label}${pl.pct != null ? `<small>${pl.pct}%</small>` : ''}`;
+      return `<div class="result-row ${i === 0 ? 'first' : ''}"><span class="rk">${i + 1}</span>
         <span class="rn">${esc(p.name)}<small>엔트리 ${entryOf(p)}회 · ${won(p.invested)}</small></span>
-        <span class="rv">${amts[i] > 0 ? `${won(amts[i])}<small>${pcts[i]}%</small>` : '–'}</span></div>`).join('');
+        <span class="rv ${pl && pl.amount == null ? 'text' : ''}">${v}</span></div>`;
+    }).join('');
     return `<section class="card result-card">
       <div class="rc-head"><div class="trophy">${icon('trophy')}</div>
         <div class="rc-text"><div class="rc-k">게임 종료</div><h2 class="rc-title">${esc(champ.name)} 우승!</h2>
@@ -1433,13 +1517,14 @@
     const g = S.game, r = g.rebuy;
     const alive = S.players.filter((p) => p.status !== 'out').sort((a, b) => (a.seat || 99) - (b.seat || 99));
     const out = S.players.filter((p) => p.status === 'out').sort((a, b) => b.outSeq - a.outSeq);
-    const pcts = payoutPcts(), amts = payoutAmounts(prizePool(), pcts), re = reentryCount();
+    const places = prizePlaces(), mode = payMode(), re = reentryCount();
+    const payTxt = mode === 'fixed' ? '고정 금액' : mode === 'prize' ? '상품' : g.payout.auto ? '자동' : '직접 설정';
     const rebuyTxt = !r.on ? '리바이 없음' : rebuyOpen() ? (r.until ? `리바이 Lv ${r.until}까지` : '리바이 계속 가능') : '리바이 마감';
     const stats = `
       <div class="stat"><div class="k">엔트리</div><div class="v">${entryCount()}</div><div class="s">${re ? `리엔트리 ${re} 포함` : '리엔트리 없음'}</div></div>
       <div class="stat"><div class="k">남은 인원</div><div class="v">${alive.length}<small>/ ${S.players.length}</small></div><div class="s">${rebuyTxt}</div></div>
       <div class="stat"><div class="k">${W('상금 풀', '총 포인트')}</div><div class="v">${won(prizePool())}</div><div class="s">리바이 ${sum(S.players, (p) => p.rebuys || 0)} · 애드온 ${sum(S.players, (p) => p.addons || 0)}</div></div>
-      <div class="stat"><div class="k">시상 인원</div><div class="v">${pcts.length}<small>명</small></div><div class="s">${g.payout.auto ? '자동' : '직접 설정'}</div></div>`;
+      <div class="stat"><div class="k">시상 인원</div><div class="v">${places.length}<small>명</small></div><div class="s">${payTxt}</div></div>`;
     return `<div class="page settle">
       ${settleHead()}
       ${S.finished && alive.length === 1 ? resultCard() : ''}
@@ -1447,7 +1532,7 @@
       ${payoutCard()}
       <div class="section-label">플레이 중 · ${alive.length}명</div>
       <div class="settle-list">${alive.map((p) => liveRow(p, alive.length)).join('') || '<div class="empty-note">‘+ 참가 추가’를 눌러 참가자를 넣으세요</div>'}</div>
-      ${out.length ? `<div class="section-label">탈락 · ${out.length}명</div><div class="settle-list">${out.map((p) => outRow(p, amts)).join('')}</div>` : ''}
+      ${out.length ? `<div class="section-label">탈락 · ${out.length}명</div><div class="settle-list">${out.map((p) => outRow(p, places)).join('')}</div>` : ''}
       <p class="hint" style="margin-top:18px">핸드를 기록하지 않아도 참가 · 리바이 · 애드온 횟수와 탈락 순서만 누르면 시상이 자동으로 계산돼요. 이름을 누르면 칩 수정 · 자리 이동 · 횟수 취소 · 탈락 취소를 할 수 있어요.</p>
     </div>`;
   }
@@ -1495,10 +1580,12 @@
       });
       return lines.join('\n');
     }
-    const list = standings(), pcts = payoutPcts(), amts = payoutAmounts(prizePool(), pcts), re = reentryCount();
+    const list = standings(), places = prizePlaces(), re = reentryCount();
     const lines = [head, `엔트리 ${entryCount()}${re ? ` (리엔트리 ${re})` : ''} · 총 ${won(prizePool())}`];
-    const n = Math.min(list.length, Math.max(1, pcts.length));
-    list.slice(0, n).forEach((p, i) => lines.push(`${i + 1}위 ${p.name}${amts[i] > 0 ? ' ' + won(amts[i]) : ''}`));
+    const n = Math.min(list.length, Math.max(1, places.length));
+    // 금액이면 "1위 민수 50,000P", 상품이면 "1위 민수 · 치킨 기프티콘"
+    const prizeText = (pl) => (!hasPrize(pl) ? '' : pl.amount == null ? ' · ' + pl.label : ' ' + pl.label);
+    list.slice(0, n).forEach((p, i) => lines.push(`${i + 1}위 ${p.name}${prizeText(places[i])}`));
     const rest = list.slice(n).map((p, i) => `${n + i + 1}위 ${p.name}`);
     if (rest.length) lines.push('탈락 순위: ' + rest.join(', '));
     return lines.join('\n');
@@ -1855,7 +1942,7 @@
     if (t) {
       const list = standings(), pool = prizePool();
       const champ = S.finished ? list[0] : null;
-      const pcts = payoutPcts(), amts = payoutAmounts(pool, pcts), re = reentryCount();
+      const places = prizePlaces(), re = reentryCount();
       const info = `${W('상금 풀', '총 포인트')} ${won(pool)} · 엔트리 ${entryCount()}${re ? ` (리엔트리 ${re})` : ''}`;
       head = champ
         ? `<div class="trophy">${icon('trophy')}</div><h3 class="m-title" style="text-align:center">${esc(champ.name)} 우승!</h3>
@@ -1863,11 +1950,11 @@
         : `<h3 class="m-title">현재 순위</h3><p class="m-body">${info} · 남은 사람은 칩 순서</p>`;
       // 시상액: 순위가 확정된 사람(탈락자 · 우승자)만 표시
       rows = list.map((p, i) => {
-        const prize = (p.status === 'out' || champ) && amts[i] > 0 ? amts[i] : 0;
+        const pl = (p.status === 'out' || champ) && hasPrize(places[i]) ? places[i] : null;
         return `<div class="result-row has-prize ${i === 0 && champ ? 'first' : ''}"><span class="rk">${i + 1}</span>
           <span class="rn">${esc(p.name)}<small>${p.status === 'out' ? '탈락' : fmt(p.stack) + '칩'}</small></span>
           <span class="rv">${won(p.invested)}<small>엔트리 ${entryOf(p)}회</small></span>
-          <span class="rv prize ${prize ? '' : 'none'}">${prize ? won(prize) : '–'}<small>시상</small></span></div>`;
+          <span class="rv prize ${pl ? '' : 'none'} ${pl && pl.amount == null ? 'text' : ''}">${pl ? esc(pl.label) : '–'}<small>시상</small></span></div>`;
       }).join('');
       canCopy = !!champ;
     } else {
@@ -2454,38 +2541,53 @@
       tap();
       reenter(p);
     },
-    // 시상 비율
+    // 시상 (UI.payEdit = { mode, d: { 방식: 수정 중인 목록 } } — 방식을 오가도 고친 내용은 저장 전까지 유지)
     'pay-edit'() {
-      const cur = payoutPcts();
-      UI.payEdit = cur.length ? cur : [100];
+      const mode = payMode();
+      UI.payEdit = { mode, d: { [mode]: payDraftInit(mode) } };
+      render();
+    },
+    'pay-mode'(d) {
+      const mode = d.v;
+      if (!PAY_MODES.some(([k]) => k === mode)) return;
+      if (!UI.payEdit) UI.payEdit = { mode, d: {} };
+      UI.payEdit.mode = mode;
+      if (!UI.payEdit.d[mode]) UI.payEdit.d[mode] = payDraftInit(mode);
       render();
     },
     'pay-cancel'() { UI.payEdit = null; render(); },
     'pay-add'() {
-      if (!UI.payEdit || UI.payEdit.length >= PAY_MAX) return;
-      UI.payEdit.push(0);
+      const d = payDraft();
+      if (!d || d.length >= PAY_MAX) return;
+      d.push(UI.payEdit.mode === 'prize' ? '' : 0);
       render();
-      const inp = $(`[data-pay-i="${UI.payEdit.length - 1}"]`);
+      const inp = $(`[data-pay-i="${d.length - 1}"]`);
       if (inp) inp.focus();
     },
     'pay-del'() {
-      if (!UI.payEdit || UI.payEdit.length <= 1) return;
-      UI.payEdit.pop();
+      const d = payDraft();
+      if (!d || d.length <= 1) return;
+      d.pop();
       render();
     },
     'pay-save'() {
-      const d = UI.payEdit;
+      const d = payDraft();
       if (!d) return;
-      const st = payDraftState(d);
-      if (!st.ok) return toast(!is100(st.total) ? '비율 합계가 100%가 되어야 해요' : '모든 순위에 비율을 입력하세요', 'warn');
-      S.game.payout = { auto: false, pcts: d.slice() };
+      const mode = UI.payEdit.mode, st = payDraftState(mode, d);
+      // 비율 · 금액 · 상품 모두 받침이 있어서 '을'
+      if (!st.ok) return toast(mode === 'pct' && d.every((x) => x > 0) ? '비율 합계가 100%가 되어야 해요' : `모든 순위에 ${PAY_WORD[mode]}을 입력하세요`, 'warn');
+      // 다른 방식의 설정은 그대로 두고 (다시 고르면 이어서 수정) 이번 방식만 바꾼다
+      const cur = S.game.payout;
+      if (mode === 'fixed') S.game.payout = Object.assign({}, cur, { mode, fixed: d.slice() });
+      else if (mode === 'prize') S.game.payout = Object.assign({}, cur, { mode, prizes: d.map(cleanPrize) });
+      else S.game.payout = Object.assign({}, cur, { mode, auto: false, pcts: d.slice() });
       UI.payEdit = null;
       save();
       render();
-      toast('시상 비율을 저장했어요', 'ok');
+      toast(`시상 ${PAY_WORD[mode]}을 저장했어요`, 'ok');
     },
     'pay-auto'() {
-      S.game.payout = { auto: true, pcts: [] };
+      S.game.payout = Object.assign({}, S.game.payout, { mode: 'pct', auto: true, pcts: [] });
       UI.payEdit = null;
       save();
       render();
@@ -2693,18 +2795,30 @@
     save();
     if ('rerender' in t.dataset) render();
   }
-  // 시상 비율 입력: 다시 그리지 않고 금액 · 합계 · 저장 버튼만 갱신 (입력 중 포커스 유지)
+  // 시상 입력: 다시 그리지 않고 금액 · 합계 · 저장 버튼만 갱신 (입력 중 포커스 유지)
   function onPayInput(t) {
-    const d = UI.payEdit, i = +t.dataset.payI;
+    const d = payDraft(), i = +t.dataset.payI;
     if (!d || !(i >= 0 && i < d.length)) return;
-    const v = pctRound(t.value);
-    d[i] = t.value !== '' && v > 0 ? v : 0;
-    const st = payDraftState(d), amts = payoutAmounts(prizePool(), d);
-    $$('[data-pay-amt]').forEach((el) => { el.textContent = won(amts[+el.dataset.payAmt] || 0); });
+    const mode = UI.payEdit.mode;
+    if (mode === 'fixed') d[i] = Math.min(PAY_AMT_MAX, Number(t.value.replace(/[^\d]/g, '')) || 0);
+    else if (mode === 'prize') d[i] = t.value.slice(0, PRIZE_LEN);
+    else {
+      const v = pctRound(t.value);
+      d[i] = t.value !== '' && v > 0 ? v : 0;
+      const amts = payoutAmounts(prizePool(), d);
+      $$('[data-pay-amt]').forEach((el) => { el.textContent = won(amts[+el.dataset.payAmt] || 0); });
+    }
+    const st = payDraftState(mode, d);
     const s = $('[data-pay-sum]');
     if (s) s.innerHTML = st.msg;
     const b = $('[data-action="pay-save"]');
     if (b) b.disabled = !st.ok;
+  }
+  // 고정 금액 입력칸: 다 입력하고 나면 쉼표를 넣어 다시 보여준다
+  function onPayChange(t) {
+    const d = payDraft(), i = +t.dataset.payI;
+    if (!d || UI.payEdit.mode !== 'fixed' || !(i >= 0 && i < d.length)) return;
+    t.value = d[i] > 0 ? fmt(d[i]) : '';
   }
   function onLevelEdit(t) {
     const i = +t.dataset.lv, k = t.dataset.k, lv = levels()[i];
@@ -2757,6 +2871,7 @@
     const t = e.target;
     if (t.matches('[data-bind]')) onBind(t);
     else if (t.matches('[data-lv]')) onLevelEdit(t);
+    else if (t.matches('[data-pay-i]')) onPayChange(t);
     else if (t.matches('[data-raise-input]')) setRaise(Number(t.value.replace(/[^\d]/g, '')));
   });
   document.addEventListener('input', (e) => {
