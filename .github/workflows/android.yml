@@ -55,7 +55,8 @@ jobs:
           HOLDEM_VERSION_CODE: ${{ github.run_number }}
           HOLDEM_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           HOLDEM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          HOLDEM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # 키 비밀번호 secret 이 없으면 키스토어 비밀번호를 씀 (PKCS12 는 둘이 같음)
+          HOLDEM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug bundleRelease

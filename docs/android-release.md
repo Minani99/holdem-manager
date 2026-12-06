@@ -40,7 +40,7 @@ base64 -w0 holdem-upload.jks
 | `ANDROID_KEYSTORE_BASE64` | 위에서 만든 base64 문자열 |
 | `ANDROID_KEYSTORE_PASSWORD` | keystore 비밀번호 |
 | `ANDROID_KEY_ALIAS` | `upload` |
-| `ANDROID_KEY_PASSWORD` | 키 비밀번호 (keytool 에서 따로 안 정했으면 keystore 비밀번호와 같음) |
+| `ANDROID_KEY_PASSWORD` | (선택) 비우면 키스토어 비밀번호를 씀 |
 
 등록 후 Actions → Android build → **Run workflow** 를 누르면 서명된 AAB 가 나와요.
 

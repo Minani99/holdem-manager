@@ -24,7 +24,7 @@ android {
                 storeFile = file(uploadKeystore)
                 storePassword = System.getenv("HOLDEM_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("HOLDEM_KEY_ALIAS")
-                keyPassword = System.getenv("HOLDEM_KEY_PASSWORD")
+                keyPassword = System.getenv("HOLDEM_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: System.getenv("HOLDEM_KEYSTORE_PASSWORD")
             }
         }
     }
