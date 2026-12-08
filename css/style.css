@@ -26,8 +26,12 @@
   --r-lg: 22px;
   --nav-h: 64px;
   --safe-b: env(safe-area-inset-bottom, 0px);
+  /* Pretendard 는 한글 · 라틴만 있어서 일본어 · 중국어는 시스템 글꼴로 대체 */
   --font: "Pretendard Variable", "Pretendard", "SUIT", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic",
+    "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", "Meiryo",
+    "PingFang SC", "PingFang TC", "Microsoft YaHei", "Microsoft JhengHei", "Noto Sans SC", "Noto Sans TC",
+    "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", sans-serif;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -1133,3 +1137,59 @@ button.seat { appearance: none; background: none; border: 0; padding: 0; margin:
 }
 .tpl-add svg { width: 16px; height: 16px; }
 .tpl-add:active { background: var(--gold-soft); }
+
+/* ---------- 다국어: 긴 문구(독일어 · 프랑스어 등)에도 깨지지 않게 · 언어 선택 ---------- */
+.nav-item { min-width: 0; padding: 0 2px; }
+.nav-label { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 버튼: 한 줄이 넘치면 줄바꿈 (높이는 min-height 라 늘어남) */
+.btn { white-space: normal; text-align: center; line-height: 1.2; max-width: 100%; overflow-wrap: anywhere; }
+.btn-lg, .btn-sm { padding-top: 4px; padding-bottom: 4px; }
+.chip-opt { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-opt small { font-weight: 600; opacity: .75; }
+.sbtn, .raise-quick button { overflow: hidden; text-overflow: ellipsis; }
+.act-btn { padding: 0 4px; min-width: 0; text-align: center; overflow-wrap: anywhere; hyphens: auto; }
+.mode-card, .preset, .guide-item, .m-tile, .stat, .toggle-row .t-text { overflow-wrap: anywhere; hyphens: auto; }
+.mode-card b, .preset b { line-height: 1.2; }
+.lv-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv-row.brk .brk-label { min-width: 0; }
+.lv-row.brk .brk-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clock-top { gap: 8px; }
+.clock-top .game-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clock-top .btn { flex: none; max-width: 60%; }
+.clock-top .btn .btn-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-title { gap: 8px; }
+.lv-item .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blinds-next, .tap-hint, .f-next { padding: 0 8px; }
+.topbar .hand-no { white-space: nowrap; }
+.focus-exit { max-width: 40vw; }
+@media (max-width: 520px) {
+  .announce .a-s { white-space: normal; }
+  .round-btn { font-size: 13px; }
+  .act-btn { font-size: 15px; }
+}
+
+/* 언어 버튼 (처음 화면 오른쪽 위) */
+.setup-hero { position: relative; }
+.lang-btn {
+  position: absolute; top: calc(12px + env(safe-area-inset-top, 0px)); right: 0;
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; max-width: 46%;
+  border-radius: 99px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text-2);
+  font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer;
+}
+.lang-btn svg { width: 18px; height: 18px; flex: none; }
+.lang-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lang-btn:active { transform: scale(.96); }
+.sec-title svg { width: 20px; height: 20px; color: var(--gold); }
+.m-title svg { display: inline-block; width: 20px; height: 20px; vertical-align: -3px; color: var(--gold); }
+/* 언어 선택 창 */
+.lang-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.lang-opt {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 52px; padding: 10px 14px; min-width: 0;
+  border-radius: 14px; border: 1.5px solid var(--line-2); background: var(--surface-2); color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.lang-opt b { font-size: 16px; max-width: 100%; overflow-wrap: anywhere; }
+.lang-opt span { font-size: 12.5px; color: var(--text-3); }
+.lang-opt.on { border-color: var(--gold); background: var(--gold-soft); }
+.lang-opt.on b { color: var(--gold); }
+.lang-opt:first-child { grid-column: 1 / -1; }

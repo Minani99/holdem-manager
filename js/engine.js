@@ -15,7 +15,16 @@
 (function (root) {
   'use strict';
 
-  var STREETS = ['프리플랍', '플랍', '턴', '리버'];
+  // 스트릿 코드 (화면 표시는 앱에서 번역: 'street.preflop' 등)
+  var STREETS = ['preflop', 'flop', 'turn', 'river'];
+
+  // 오류: message 는 영어, code · params 로 앱에서 번역 ('engine.<code>')
+  function fail(code, message, params) {
+    var e = new Error(message);
+    e.code = code;
+    e.params = params || {};
+    return e;
+  }
 
   function gcd(a, b) {
     a = Math.abs(a); b = Math.abs(b);
@@ -52,7 +61,7 @@
    */
   function newHand(opts) {
     var players = opts.players.slice().sort(function (a, b) { return a.seat - b.seat; });
-    if (players.length < 2) throw new Error('플레이어가 2명 이상 필요합니다');
+    if (players.length < 2) throw fail('needPlayers', 'At least 2 players are required');
     var ring = players.map(function (p) { return p.id; });
     var n = ring.length;
     var di = Math.max(0, ring.indexOf(opts.dealerId));
@@ -166,7 +175,7 @@
   /** type: fold | check | call | raise(amount=레이즈 후 총액) | allin */
   function act(h, type, amount) {
     var L = legal(h);
-    if (!L) throw new Error('지금은 행동할 수 없습니다');
+    if (!L) throw fail('noAction', 'No action is possible now');
     var s = h.seats[h.actorId];
     var idx = h.ring.indexOf(s.id);
     var entry = { id: s.id, type: type };
@@ -174,23 +183,23 @@
     if (type === 'allin') {
       if (L.canRaise) { type = 'raise'; amount = L.maxTo; }
       else if (L.toCall > 0) { type = 'call'; }
-      else throw new Error('올인할 수 없습니다');
+      else throw fail('noAllIn', 'Cannot go all-in');
     }
 
     if (type === 'fold') {
       s.folded = true;
     } else if (type === 'check') {
-      if (!L.canCheck) throw new Error('체크할 수 없습니다');
+      if (!L.canCheck) throw fail('noCheck', 'Cannot check');
     } else if (type === 'call') {
-      if (L.toCall === 0) throw new Error('콜할 금액이 없습니다');
+      if (L.toCall === 0) throw fail('noCall', 'Nothing to call');
       entry.amount = put(s, L.callAmt);
       entry.type = 'call';
     } else if (type === 'raise') {
       var to = Math.round(amount);
-      if (!L.canRaise) throw new Error('레이즈할 수 없습니다');
+      if (!L.canRaise) throw fail('noRaise', 'Cannot raise');
       if (to > L.maxTo) to = L.maxTo;
-      if (to <= h.currentBet) throw new Error('현재 베팅보다 커야 합니다');
-      if (to < L.fullMinTo && to !== L.maxTo) throw new Error('최소 레이즈는 ' + L.fullMinTo + ' 입니다');
+      if (to <= h.currentBet) throw fail('raiseTooSmall', 'Must be more than the current bet');
+      if (to < L.fullMinTo && to !== L.maxTo) throw fail('minRaise', 'Minimum raise is ' + L.fullMinTo, { amount: L.fullMinTo });
       var wasBet = h.currentBet === 0;
       var raiseBy = to - h.currentBet;
       put(s, to - s.street);
@@ -199,7 +208,7 @@
       entry.type = wasBet ? 'bet' : 'raise';
       entry.amount = to;
     } else {
-      throw new Error('알 수 없는 행동: ' + type);
+      throw fail('unknownAction', 'Unknown action: ' + type, { type: type });
     }
 
     if (s.allIn && !s.folded) entry.allIn = true;
@@ -316,12 +325,12 @@
 
   /** winnersPerPot: [[id, ...], ...]  (h.pots 순서와 동일) */
   function settle(h, winnersPerPot) {
-    if (!h.pots) throw new Error('팟 정보가 없습니다');
+    if (!h.pots) throw fail('noPots', 'No pot information');
     var order = clockwiseFromButton(h);
     var payouts = {};
     h.pots.forEach(function (pot, i) {
       var chosen = (winnersPerPot[i] || []).filter(function (id) { return pot.eligible.indexOf(id) >= 0; });
-      if (!chosen.length) throw new Error((i === 0 ? '메인팟' : '사이드팟 ' + i) + ' 승자를 선택하세요');
+      if (!chosen.length) throw (i === 0 ? fail('pickMain', 'Choose the main pot winner') : fail('pickSide', 'Choose the winner of side pot ' + i, { i: i }));
       var winners = order.filter(function (id) { return chosen.indexOf(id) >= 0; });
       var unit = h.unit;
       var units = Math.floor(pot.amount / unit);

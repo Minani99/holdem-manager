@@ -26,6 +26,9 @@ jobs:
       - name: 엔진 테스트
         run: node test/engine.test.js
 
+      - name: 다국어 사전 테스트
+        run: node test/i18n.test.js
+
       - name: 웹 파일을 앱에 넣기
         run: node tools/build-android.js
 

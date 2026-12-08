@@ -1,14 +1,14 @@
 {
-  "name": "홀덤 매니저",
-  "short_name": "홀덤",
-  "description": "친선 게임용 블라인드 타이머 · 핸드 진행 · 사이드팟 자동 계산",
+  "name": "Hold'em Manager · 홀덤 매니저",
+  "short_name": "Hold'em",
+  "description": "Blind timer · hand tracking · automatic side pots for home games",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
   "orientation": "any",
   "background_color": "#090c11",
   "theme_color": "#090c11",
-  "lang": "ko",
+  "lang": "en",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

@@ -34,6 +34,7 @@
 ```bash
 node tools/serve.js        # http://localhost:5173 에서 실행
 node test/engine.test.js   # 베팅 · 사이드팟 계산 테스트
+node test/i18n.test.js     # 다국어 사전 점검 (키 · 자리표시자 · 언어 매칭)
 node tools/build.js        # dist/holdem-manager.html (파일 하나짜리) 만들기
 node tools/make-icons.js   # 앱 아이콘 PNG 다시 만들기
 node tools/build-android.js # 안드로이드 앱에 웹 파일 넣기 (android/app/src/main/assets/www)

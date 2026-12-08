@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
@@ -7,8 +7,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="description" content="친선 게임용 홀덤 매니저 — 블라인드 타이머, 핸드 진행, 사이드팟 자동 계산">
-  <title>홀덤 매니저</title>
+  <meta name="description" content="Hold'em manager for home games — blind timer, hand tracking, automatic side pots">
+  <title>Hold'em Manager</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -21,6 +21,18 @@
   <div id="modal-root"></div>
   <div id="toast-root"></div>
   <script src="js/engine.js"></script>
+  <script src="js/i18n.js"></script>
+  <!-- 언어 사전: 새 언어는 여기와 sw.js ASSETS 에 추가 (test/i18n.test.js 가 확인) -->
+  <script src="js/i18n/ko.js"></script>
+  <script src="js/i18n/en.js"></script>
+  <script src="js/i18n/ja.js"></script>
+  <script src="js/i18n/zh-CN.js"></script>
+  <script src="js/i18n/zh-TW.js"></script>
+  <script src="js/i18n/es.js"></script>
+  <script src="js/i18n/pt-BR.js"></script>
+  <script src="js/i18n/de.js"></script>
+  <script src="js/i18n/fr.js"></script>
+  <script src="js/i18n/vi.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

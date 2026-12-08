@@ -3,6 +3,9 @@
   'use strict';
 
   const E = window.Engine;
+  const I18N = window.I18N;
+  // 번역: T('settle.playing', { n: 3 }) — 사전은 js/i18n/<언어>.js
+  const T = (key, params) => I18N.t(key, params);
   const KEY = 'holdem-manager:v1';
   const MAX_SEATS = 10;
   const TPL_KEY = 'holdem-manager:templates';   // '내 블라인드 구조' (게임 기록과 따로 보관 · 새 게임에도 유지)
@@ -10,7 +13,7 @@
   const PAY_MAX = 10;                            // 시상 순위 최대 개수
   const PAY_AMT_MAX = 999999999;                 // 고정 금액 시상 한 순위 최대 금액
   const PRIZE_LEN = 20;                          // 상품 시상 문구 최대 글자 수
-  const PAY_MODES = [['pct', '비율 %'], ['fixed', '고정 금액'], ['prize', '상품']];
+  const PAY_MODES = ['pct', 'fixed', 'prize'];     // 표시 이름: 'pay.mode.<방식>'
   const APP_VERSION = '1.0.0';
   const APP_AUTHOR = 'Minani99';
   const PRIVACY_URL = 'https://minani99.github.io/holdem-manager/privacy.html';
@@ -19,13 +22,28 @@
   // ---------------------------------------------------------------- 유틸
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
-  const fmt = (n) => (Math.round(n) || 0).toLocaleString('ko-KR');
-  // 금액 표시: 기본은 꺼짐(포인트 'P'). 설정에서 켜면 '원'과 상금 · 손익 · 정산 용어를 써요.
+  const fmt = (n) => I18N.num(Math.round(n) || 0);   // 현재 언어의 자릿수 구분
+  // 금액 표시: 기본은 꺼짐(포인트 'P'). 설정에서 켜면 돈 단위(언어별: 원 · $ …)와 상금 · 손익 · 정산 용어를 써요.
   const money = () => !!(S && S.prefs && S.prefs.money);
-  const unit = () => (money() ? '원' : 'P');
-  const won = (n) => fmt(n) + unit();
-  const W = (withMoney, plain) => (money() ? withMoney : plain);
+  // 금액 표기는 이 세 함수에서만: 포인트 '1,000P'(공통) / 돈 = 사전 'money.fmt' (ko '{v}원', en '${v}')
+  const amt = (v) => (money() ? T('money.fmt', { v }) : v + 'P');
+  const unit = () => (money() ? T('money.unit') : 'P');   // 입력칸 이름 '(원)' · '($)' · '(P)'
+  const won = (n) => amt(fmt(n));
+  const swon = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + won(Math.abs(n));   // 부호 있는 금액 (+$500 · −3,000원)
+  // 돈 모드 / 포인트 모드 용어: Wt('stats.total') → 'stats.total.money' 또는 'stats.total.pts'
+  const Wt = (key, params) => T(key + (money() ? '.money' : '.pts'), params);
   const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
+  // 칩 개수 표기 ('1,000칩' · '1,000 chips') — v 는 보여줄 문자열(부호 등), n 은 복수형 판단용
+  const chipsTxt = (n, v) => T('chips.n', { n: Math.abs(Math.round(n) || 0), v: v != null ? v : fmt(n) });
+  // 자리 표기 ('3번 자리' · 'Seat 3' / 자리 없음)
+  const seatTxt = (s) => (s ? T('seat.n', { s }) : T('seat.none'));
+  // 엔진 오류 → 번역 문구 (엔진은 code · params 를 붙여 던진다: 'engine.<code>')
+  function engineError(e) {
+    if (!e || !e.code) return String((e && e.message) || e);
+    const p = Object.assign({}, e.params);
+    if (typeof p.amount === 'number') p.amount = fmt(p.amount);
+    return T('engine.' + e.code, p);
+  }
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const uid = () => Math.random().toString(36).slice(2, 10);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,15 +59,14 @@
     const p = (x) => String(x).padStart(2, '0');
     return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
   }
+  // 긴 시간 (예: 1시간 5분 · 1h 5m)
   function fmtDur(min) {
     const h = Math.floor(min / 60), m = min % 60;
-    return h ? `${h}시간${m ? ' ' + m + '분' : ''}` : `${m}분`;
+    return h ? (m ? T('dur.hm', { h, m }) : T('dur.h', { h })) : T('dur.m', { m });
   }
-  function fmtMan(v) {
-    if (v >= 10000) return (v / 10000).toString().replace(/\.0$/, '') + '만';
-    if (v >= 1000) return (v / 1000) + '천';
-    return fmt(v);
-  }
+  const mins = (n) => T('time.min', { n });   // '15분' · '15 min'
+  // 짧은 금액 (ko 2만 · 5천 / 그 외 20K · 1.5M) — 언어별 규칙은 i18n
+  const fmtMan = (v) => I18N.short(v);
   function shuffle(a) {
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
     return a;
@@ -81,7 +98,8 @@
     coffee: '<path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M16 10.5h1.5a2.5 2.5 0 0 1 0 5H16"/><path d="M8 3.5v2.5M12 3.5v2.5"/>',
     grip: '<circle cx="9" cy="6" r="1.4" fill="currentColor"/><circle cx="15" cy="6" r="1.4" fill="currentColor"/><circle cx="9" cy="12" r="1.4" fill="currentColor"/><circle cx="15" cy="12" r="1.4" fill="currentColor"/><circle cx="9" cy="18" r="1.4" fill="currentColor"/><circle cx="15" cy="18" r="1.4" fill="currentColor"/>',
     sound: '<path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/>',
-    copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/>'
+    copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>'
   };
   const icon = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[k]}</svg>`;
 
@@ -94,11 +112,14 @@
     [10000, 20000], [15000, 30000], [20000, 40000], [25000, 50000], [30000, 60000], [40000, 80000], [50000, 100000]
   ];
   // 모든 프리셋: 시작 스택 ≈ 100BB(딥스택은 200BB), 약 1시간마다 10분 휴식
+  // 이름 · 설명은 사전: 'preset.<키>' · 'preset.desc'
   const PRESETS = {
-    turbo: { label: '터보', min: 10, depth: 100, every: 6, desc: '10분 레벨 · 1시간마다 휴식' },
-    standard: { label: '표준', min: 15, depth: 100, every: 4, desc: '15분 레벨 · 1시간마다 휴식' },
-    deep: { label: '딥스택', min: 20, depth: 200, every: 3, desc: '20분 레벨 · 1시간마다 휴식' }
+    turbo: { min: 10, depth: 100, every: 6 },
+    standard: { min: 15, depth: 100, every: 4 },
+    deep: { min: 20, depth: 200, every: 3 }
   };
+  const presetLabel = (k) => T('preset.' + k);
+  const presetDesc = (k) => T('preset.desc', { min: PRESETS[k].min });
   // startBB: 시작 빅블라인드 (0이면 시작 칩의 약 100BB로 자동)
   function buildLevels(key, startChips, startBB) {
     const p = PRESETS[key] || PRESETS.standard;
@@ -165,7 +186,7 @@
         payout: { mode: 'pct', auto: true, pcts: [], fixed: [], prizes: [] },
         templateName: ''      // 마지막으로 불러온 '내 구조' 이름 (칩 on 표시용)
       },
-      prefs: { sound: true, vibrate: true, warn: true, wake: true, money: false },
+      prefs: { sound: true, vibrate: true, warn: true, wake: true, money: false, lang: 'auto' },   // lang: 'auto'(기기 언어) 또는 언어 코드
       clock: { level: 0, running: false, remain: 15 * 60000, endsAt: 0, warned: -1 },
       startedAt: 0,
       players: [],
@@ -190,7 +211,7 @@
     const auto = o.auto !== false || !pcts.length;
     const fixed = Array.isArray(o.fixed) ? o.fixed.map(cleanAmt).filter((x) => x > 0).slice(0, PAY_MAX) : [];
     const prizes = Array.isArray(o.prizes) ? o.prizes.map(cleanPrize).filter(Boolean).slice(0, PAY_MAX) : [];
-    let mode = PAY_MODES.some(([k]) => k === o.mode) ? o.mode : 'pct';
+    let mode = PAY_MODES.indexOf(o.mode) >= 0 ? o.mode : 'pct';
     if ((mode === 'fixed' && !fixed.length) || (mode === 'prize' && !prizes.length)) mode = 'pct';
     return { mode, auto, pcts: auto ? [] : pcts, fixed, prizes };
   }
@@ -206,6 +227,7 @@
       m.game.cash = Object.assign(dCash, s.game && s.game.cash);
       m.game.payout = cleanPayout(s.game && s.game.payout);
       if (typeof m.game.templateName !== 'string') m.game.templateName = '';
+      if (m.prefs.lang !== 'auto' && !I18N.info(m.prefs.lang)) m.prefs.lang = 'auto';
       // 예전 저장 데이터의 플레이어에는 리엔트리 횟수가 없다
       if (!Array.isArray(m.players)) m.players = [];
       m.players.forEach((p) => { if (!(p.reentries >= 0)) p.reentries = 0; });
@@ -220,6 +242,15 @@
     } catch (e) { return null; }
   }
   let S = load() || defaultState();
+  // ----- 언어: 저장된 설정('auto' = 기기 언어) → 사전이 있는 언어로 정하고 문서 lang · 제목 · 설명을 갱신
+  const navLangs = () => (navigator.languages && navigator.languages.length ? Array.from(navigator.languages) : [navigator.language || 'en']);
+  function applyLang() {
+    I18N.setLang(I18N.resolve(S.prefs.lang, navLangs()));
+    document.documentElement.lang = I18N.lang();
+    document.title = T('app.title');
+    const desc = document.querySelector('meta[name="description"]');
+    if (desc) desc.setAttribute('content', T('app.description'));
+  }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* 저장 공간 부족 등 */ }
   }
@@ -246,7 +277,7 @@
   }
   let TPL = loadTemplates();
   function saveTemplates(list) {
-    try { localStorage.setItem(TPL_KEY, JSON.stringify(list)); } catch (e) { toast('저장 공간이 부족해서 구조를 저장하지 못했어요', 'warn'); return false; }
+    try { localStorage.setItem(TPL_KEY, JSON.stringify(list)); } catch (e) { toast(T('tpl.noSpace'), 'warn'); return false; }
     TPL = list;
     return true;
   }
@@ -279,7 +310,9 @@
     return { sb: g.cash.sb, bb: g.cash.bb, ante: anteOn() ? g.cash.ante || 0 : 0 };
   }
   // 앤티 표시: BB 앤티 "BB앤티 200" / 전원 앤티 "앤티 25" / 없으면 ''
-  const anteLabel = (ante) => (!(ante > 0) || !anteOn() ? '' : (S.game.anteMode === 'bb' ? 'BB앤티 ' : '앤티 ') + fmt(ante));
+  const anteLabel = (ante) => (!(ante > 0) || !anteOn() ? '' : T(S.game.anteMode === 'bb' ? 'ante.bbTag' : 'ante.tag', { v: fmt(ante) }));
+  // 블라인드 한 줄 "100 / 200 · BB앤티 200" (앤티 없으면 블라인드만)
+  const blindsTxt = (l) => `${fmt(l.sb)} / ${fmt(l.bb)}${anteLabel(lvAnte(l)) ? ' · ' + anteLabel(lvAnte(l)) : ''}`;
   const anteTag = (ante) => (anteLabel(ante) ? ` <span class="ante-tag">${anteLabel(ante)}</span>` : '');
   const anteLine = (ante) => (anteLabel(ante) ? `<div class="ante-line">${anteLabel(ante)}</div>` : '');
   function nextBlindLevel() {
@@ -407,11 +440,19 @@
   function gameTitle() {
     if (S.game.name) return S.game.name;
     const d = new Date(S.startedAt || Date.now());
-    return `${d.getMonth() + 1}월 ${d.getDate()}일 ${isT() ? '토너먼트' : '캐시 게임'}`;
+    let date;
+    try { date = d.toLocaleDateString(I18N.locale(), { month: 'short', day: 'numeric' }); } catch (e) { date = `${d.getMonth() + 1}/${d.getDate()}`; }
+    return T('result.dateTitle', { date, mode: modeName() });
   }
-  function ratioText() {
+  const modeName = () => T(isT() ? 'mode.tournament' : 'mode.cash');
+  // 칩 가치 문구 (예: "1칩 = 1P")
+  const chipValueText = () => {
     const g = S.game, per = g.buyIn.won / Math.max(1, g.buyIn.chips);
-    return `${won(g.buyIn.won)} → <b>${fmt(g.buyIn.chips)}칩</b> · 1칩 = ${Number(per.toFixed(2)).toLocaleString('ko-KR')}${unit()}`;
+    return T('buyin.chipValue', { v: amt(I18N.num(Number(per.toFixed(2)))) });
+  };
+  function ratioText() {
+    const g = S.game;
+    return `${won(g.buyIn.won)} → <b>${chipsTxt(g.buyIn.chips)}</b> · ${chipValueText()}`;
   }
 
   // ---------------------------------------------------------------- 사운드 / 진동 / 화면 유지
@@ -503,9 +544,9 @@
       return;
     }
     const el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
-    if (!req) return toast('이 브라우저는 전체 화면을 지원하지 않아요');
+    if (!req) return toast(T('toast.noFullscreen'));
     const r = req.call(el);
-    if (r && r.catch) r.catch(() => toast('전체 화면으로 전환하지 못했어요'));
+    if (r && r.catch) r.catch(() => toast(T('toast.fullscreenFail')));
   }
 
   // ---------------------------------------------------------------- 타이머
@@ -540,7 +581,7 @@
         save();
         render();
         if (moved) announceLevel(wasBrk);
-        else toast('마지막 레벨이 끝났어요. 설정에서 레벨을 추가하세요', 'warn');
+        else toast(T('toast.lastLevelEnded'), 'warn');
       }
     }
     updateClock();
@@ -557,7 +598,7 @@
     $$('[data-clock="elapsed"]').forEach((el) => { el.textContent = fmtTime(Date.now() - (S.startedAt || Date.now())); });
     $$('[data-clock="nextbreak"]').forEach((el) => {
       const nb = msToNextBreak();
-      el.textContent = L.brk ? '휴식 중' : nb == null ? '남은 휴식 없음' : '다음 휴식까지 ' + fmtTime(nb);
+      el.textContent = L.brk ? T('clock.onBreak') : nb == null ? T('clock.noBreaksLeft') : T('clock.nextBreakIn', { time: fmtTime(nb) });
     });
   }
   function announceLevel(fromBreak) {
@@ -574,11 +615,11 @@
     const no = levelNo(S.clock.level);
     el.innerHTML = L.brk
       ? `<div class="announce-card"><span class="a-ico">${icon('coffee')}</span>
-          <div class="a-text"><div class="a-k">BREAK TIME</div><div class="a-s">${nx ? `휴식 후 ${fmt(nx.sb)} / ${fmt(nx.bb)}${anteLabel(lvAnte(nx)) ? ' · ' + anteLabel(lvAnte(nx)) : ''}` : '잠시 쉬어가요'}</div></div>
-          <div class="a-v">휴식 ${L.min}분</div></div>`
+          <div class="a-text"><div class="a-k">${T('clock.breakTime')}</div><div class="a-s">${nx ? T('clock.afterBreak', { blinds: blindsTxt(nx) }) : T('announce.rest')}</div></div>
+          <div class="a-v">${T('announce.breakLen', { n: L.min })}</div></div>`
       : `<div class="announce-card">${resume ? `<span class="a-ico">${icon('play')}</span>` : ''}
-          <div class="a-text"><div class="a-k">${resume ? '휴식 끝 · LEVEL ' + no : 'LEVEL ' + no}</div>
-            <div class="a-s">${resume ? '자리로 돌아와 게임을 다시 시작하세요' : '블라인드 업 · 다음 핸드부터'}</div></div>
+          <div class="a-text"><div class="a-k">${resume ? T('announce.resumeLevel', { no }) : T('clock.levelN', { no })}</div>
+            <div class="a-s">${resume ? T('announce.resumeSub') : T('announce.levelSub')}</div></div>
           <div class="a-v">${fmt(L.sb)} / ${fmt(L.bb)}${anteLabel(lvAnte(L)) ? `<small class="a-ante">${anteLabel(lvAnte(L))}</small>` : ''}</div></div>`;
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 6200);
@@ -624,8 +665,8 @@
   function confirmBox(o) {
     return new Promise((res) => {
       openModal(`<h3 class="m-title">${o.title}</h3>${o.body ? `<p class="m-body">${o.body}</p>` : ''}
-        <div class="m-actions"><button class="btn" data-action="m-resolve" data-v="0">${o.cancel || '취소'}</button>
-        <button class="btn ${o.danger ? 'btn-red' : 'btn-gold'}" data-action="m-resolve" data-v="1">${o.ok || '확인'}</button></div>`);
+        <div class="m-actions"><button class="btn" data-action="m-resolve" data-v="0">${o.cancel || T('common.cancel')}</button>
+        <button class="btn ${o.danger ? 'btn-red' : 'btn-gold'}" data-action="m-resolve" data-v="1">${o.ok || T('common.ok')}</button></div>`);
       UI.resolve = res;
       UI.resolveValue = null;
     });
@@ -637,13 +678,13 @@
         <input class="input big-input" id="pn-input" type="number" inputmode="numeric" min="0" value="${o.value != null ? o.value : ''}" autofocus>
         ${o.quick ? `<div class="chips-row" style="justify-content:center">${o.quick.map((q) => `<button class="chip-opt" data-action="pn-quick" data-v="${q[1]}">${q[0]}</button>`).join('')}</div>` : ''}
         <p class="hint" id="pn-preview" style="text-align:center;margin-top:10px">${o.preview ? o.preview(Number(o.value)) : ''}</p>
-        <div class="m-actions"><button class="btn" data-action="m-resolve" data-v="0">취소</button>
-        <button class="btn btn-gold" data-action="m-resolve" data-v="1">${o.ok || '확인'}</button></div>`);
+        <div class="m-actions"><button class="btn" data-action="m-resolve" data-v="0">${T('common.cancel')}</button>
+        <button class="btn btn-gold" data-action="m-resolve" data-v="1">${o.ok || T('common.ok')}</button></div>`);
       UI.resolve = res;
       UI.resolveValue = () => {
         const inp = $('#pn-input');
         const v = Math.round(Number(inp.value));
-        if (inp.value === '' || !Number.isFinite(v) || v < (o.min != null ? o.min : 0)) { toast('올바른 숫자를 입력하세요', 'warn'); return undefined; }
+        if (inp.value === '' || !Number.isFinite(v) || v < (o.min != null ? o.min : 0)) { toast(T('toast.badNumber'), 'warn'); return undefined; }
         return v;
       };
     });
@@ -652,12 +693,12 @@
     return new Promise((res) => {
       openModal(`<h3 class="m-title">${o.title}</h3>${o.body ? `<p class="m-body">${o.body}</p>` : ''}
         <input class="input" id="pt-input" maxlength="${o.max || 10}" value="${esc(o.value || '')}" autofocus style="margin-top:10px">
-        <div class="m-actions"><button class="btn" data-action="m-resolve" data-v="0">취소</button>
-        <button class="btn btn-gold" data-action="m-resolve" data-v="1">확인</button></div>`);
+        <div class="m-actions"><button class="btn" data-action="m-resolve" data-v="0">${T('common.cancel')}</button>
+        <button class="btn btn-gold" data-action="m-resolve" data-v="1">${T('common.ok')}</button></div>`);
       UI.resolve = res;
       UI.resolveValue = () => {
         const v = $('#pt-input').value.trim();
-        if (!v) { toast('이름을 입력하세요', 'warn'); return undefined; }
+        if (!v) { toast(T('toast.needName'), 'warn'); return undefined; }
         return v;
       };
     });
@@ -702,10 +743,10 @@
   }
 
   function renderNav() {
-    const items = [['clock', isT() ? '타이머' : '현황', 'clock'], ['players', '정산', 'trophy'], ['table', '팟 계산', 'table'], ['settings', '설정', 'settings']];
+    const items = [['clock', T(isT() ? 'nav.timer' : 'nav.status'), 'clock'], ['players', T('nav.settle'), 'trophy'], ['table', T('nav.table'), 'table'], ['settings', T('nav.settings'), 'settings']];
     return `<nav class="nav"><div class="nav-brand">♠</div>${items.map(([k, label, ic]) => `
       <button class="nav-item ${S.screen === k ? 'on' : ''}" data-action="nav" data-screen="${k}">
-        <span class="ico-wrap">${icon(ic)}</span>${label}
+        <span class="ico-wrap">${icon(ic)}</span><span class="nav-label">${label}</span>
         ${k === 'table' && S.hand && S.screen !== 'table' ? '<span class="nav-dot"></span>' : ''}
       </button>`).join('')}</nav>`;
   }
@@ -720,40 +761,45 @@
   function renderBuyIn() {
     const g = S.game, t = isT();
     const lockCash = !t && S.started;
-    return `<h2 class="sec-title">${t ? '바이인 · 리바이 · 애드온' : '바이인 · 칩 가치'}</h2>
+    return `<h2 class="sec-title">${T(t ? 'buyin.titleT' : 'buyin.titleC')}</h2>
       <div class="grid-2">
-        ${numField(`바이인 ${W('금액', '포인트')} (${unit()})`, 'game.buyIn.won', g.buyIn.won, lockCash ? 'disabled' : '')}
-        ${numField(t ? '시작 칩' : '바이인 금액당 칩', 'game.buyIn.chips', g.buyIn.chips, lockCash ? 'disabled' : '')}
+        ${numField(Wt('buyin.amount', { unit: unit() }), 'game.buyIn.won', g.buyIn.won, lockCash ? 'disabled' : '')}
+        ${numField(T(t ? 'buyin.startChips' : 'buyin.chipsPer'), 'game.buyIn.chips', g.buyIn.chips, lockCash ? 'disabled' : '')}
       </div>
       <p class="hint" style="margin-top:8px" data-derived="ratio">${ratioText()}</p>
-      ${lockCash ? '<p class="hint" style="margin-top:4px">게임 중에는 칩 가치를 바꿀 수 없어요 (계산이 틀어지지 않도록).</p>' : ''}
-      ${t ? `<div class="divider"></div>${rebuyAddonFields()}` : CASH_BUYIN_HINT}`;
+      ${lockCash ? `<p class="hint" style="margin-top:4px">${T('buyin.locked')}</p>` : ''}
+      ${t ? `<div class="divider"></div>${rebuyAddonFields()}` : cashBuyinHint()}`;
   }
-  const CASH_BUYIN_HINT = '<p class="hint" style="margin-top:6px">캐시 게임은 추가 바이인을 언제든 할 수 있고, 금액도 사람마다 다르게 정할 수 있어요.</p>';
+  const cashBuyinHint = () => `<p class="hint" style="margin-top:6px">${T('buyin.cashHint')}</p>`;
   // 토너먼트 리바이 · 애드온 설정 (설정 화면 · 시작 화면 공통)
   function rebuyAddonFields() {
     const g = S.game;
-    return `${toggleRow('game.rebuy.on', '리바이 · 리엔트리 허용', '칩을 모두 잃으면 다시 구매할 수 있어요 · 탈락한 사람도 같은 기간 안에 바이인을 다시 내고 리엔트리할 수 있어요', g.rebuy.on, true)}
+    return `${toggleRow('game.rebuy.on', T('rebuy.allow'), T('rebuy.allowSub'), g.rebuy.on, true)}
       ${g.rebuy.on ? `<div class="sub-fields grid-3">
-        ${numField(`리바이 ${W('금액', '포인트')} (${unit()})`, 'game.rebuy.won', g.rebuy.won)}
-        ${numField('리바이 칩', 'game.rebuy.chips', g.rebuy.chips)}
-        ${numField('가능 레벨 (0=계속)', 'game.rebuy.until', g.rebuy.until)}</div>` : ''}
-      ${toggleRow('game.addon.on', '애드온 허용', '정해진 금액으로 칩을 추가 구매해요', g.addon.on, true)}
+        ${numField(Wt('rebuy.amount', { unit: unit() }), 'game.rebuy.won', g.rebuy.won)}
+        ${numField(T('rebuy.chips'), 'game.rebuy.chips', g.rebuy.chips)}
+        ${numField(T('rebuy.until'), 'game.rebuy.until', g.rebuy.until)}</div>` : ''}
+      ${toggleRow('game.addon.on', T('addon.allow'), T('addon.allowSub'), g.addon.on, true)}
       ${g.addon.on ? `<div class="sub-fields grid-2">
-        ${numField(`애드온 ${W('금액', '포인트')} (${unit()})`, 'game.addon.won', g.addon.won)}
-        ${numField('애드온 칩', 'game.addon.chips', g.addon.chips)}</div>` : ''}`;
+        ${numField(Wt('addon.amount', { unit: unit() }), 'game.addon.won', g.addon.won)}
+        ${numField(T('addon.chips'), 'game.addon.chips', g.addon.chips)}</div>` : ''}`;
+  }
+  // 리바이 기간 문구 (리바이 없음 / Lv 6까지 / 계속 가능 / 마감)
+  function rebuyStatus() {
+    const r = S.game.rebuy;
+    return !r.on ? T('rebuy.none') : rebuyOpen() ? (r.until ? T('rebuy.untilLvShort', { n: r.until }) : T('rebuy.open')) : T('rebuy.closed');
   }
   // 시작 화면 ③ 칩 · 바이인: 시작 칩과 바이인만 기본으로 보이고, 리바이 · 애드온은 접어 둔다
   function renderSetupBuyIn() {
     const g = S.game, t = isT();
-    const chipsField = numField(t ? '시작 칩' : '바이인 금액당 칩', 'game.buyIn.chips', g.buyIn.chips);
-    const wonField = numField(`바이인 ${W('금액', '포인트')} (${unit()})`, 'game.buyIn.won', g.buyIn.won);
-    const rbState = [g.rebuy.on ? `리바이·리엔트리 ${g.rebuy.until ? g.rebuy.until + '레벨까지' : '계속'}` : '리바이 없음', g.addon.on ? '애드온 있음' : '애드온 없음'].join(' · ');
-    return `<h2 class="sec-title"><span class="step-no">③</span> 칩 · 바이인</h2>
+    const chipsField = numField(T(t ? 'buyin.startChips' : 'buyin.chipsPer'), 'game.buyIn.chips', g.buyIn.chips);
+    const wonField = numField(Wt('buyin.amount', { unit: unit() }), 'game.buyIn.won', g.buyIn.won);
+    const rbState = [g.rebuy.on ? T('rebuy.stateOn', { until: g.rebuy.until ? T('rebuy.untilLv', { n: g.rebuy.until }) : T('rebuy.always') }) : T('rebuy.none'), T(g.addon.on ? 'addon.yes' : 'addon.no')].join(' · ');
+    return `<h2 class="sec-title"><span class="step-no">③</span> ${T('setup.step3')}</h2>
       <div class="grid-2">${t ? chipsField + wonField : wonField + chipsField}</div>
       <p class="hint" style="margin-top:8px" data-derived="ratio">${ratioText()}</p>
-      ${t ? `<details class="rebuy-details" ${UI.rebuyOpen ? 'open' : ''}><summary>리바이 · 리엔트리 · 애드온 설정 (선택) <span class="rb-state">${rbState}</span></summary>
-        <div class="rebuy-body">${rebuyAddonFields()}</div></details>` : CASH_BUYIN_HINT}`;
+      ${t ? `<details class="rebuy-details" ${UI.rebuyOpen ? 'open' : ''}><summary>${T('rebuy.details')} <span class="rb-state">${rbState}</span></summary>
+        <div class="rebuy-body">${rebuyAddonFields()}</div></details>` : cashBuyinHint()}`;
   }
 
   // 모든 줄의 시간이 같으면 그 값, 아니면 0
@@ -762,117 +808,118 @@
     const L = levels();
     const first = L.find((l) => !l.brk) || { sb: 0, bb: 0 };
     return `<div class="struct-summary">
-      <span>레벨 <b>${L.filter((l) => !l.brk).length}</b>개</span>
-      <span>휴식 <b>${L.filter((l) => l.brk).length}</b>회</span>
-      <span>전체 <b>${fmtDur(sum(L, (l) => l.min))}</b></span>
-      <span>시작 <b>${fmt(first.sb)} / ${fmt(first.bb)}</b></span>
-      ${anteOn() ? `<span>앤티 <b>${S.game.anteMode === 'bb' ? 'BB 앤티' : '전원 앤티'} · ${S.game.anteStart > 1 ? S.game.anteStart + '레벨부터' : '처음부터'}</b></span>` : ''}
-      ${S.game.preset === 'custom' ? '<span class="tag gold">직접 편집함</span>' : ''}</div>`;
+      <span>${T('struct.levels', { n: L.filter((l) => !l.brk).length })}</span>
+      <span>${T('struct.breaks', { n: L.filter((l) => l.brk).length })}</span>
+      <span>${T('struct.total', { v: fmtDur(sum(L, (l) => l.min)) })}</span>
+      <span>${T('struct.start', { v: `${fmt(first.sb)} / ${fmt(first.bb)}` })}</span>
+      ${anteOn() ? `<span>${T('struct.ante', { mode: T(S.game.anteMode === 'bb' ? 'ante.mode.bb' : 'ante.mode.all'), start: S.game.anteStart > 1 ? T('ante.fromLv', { n: S.game.anteStart }) : T('ante.fromStart') })}</span>` : ''}
+      ${S.game.preset === 'custom' ? `<span class="tag gold">${T('struct.custom')}</span>` : ''}</div>`;
   }
-  // 앤티 방식 고르기 (토너먼트 · 캐시 공통)
-  const ANTE_HINT = {
-    bb: '빅블라인드가 테이블 전체 앤티를 한 번에 내요 (요즘 대회 표준). 칩이 모자라면 블라인드를 먼저 내요.',
-    all: '모든 플레이어가 핸드마다 조금씩 내요 (BB의 약 1/8).'
-  };
+  // 앤티 방식 고르기 (토너먼트 · 캐시 공통) — 안내 문구: 'ante.hint.bb' · 'ante.hint.all'
   function anteModeField() {
     const m = anteOn() ? S.game.anteMode : 'none';
-    return `<div class="field" style="margin-top:14px"><span class="field-label">앤티</span>
-        <div class="chips-row" style="margin-top:2px">${[['none', '없음'], ['bb', 'BB 앤티'], ['all', '전원 앤티']].map(([v, t]) => `<button class="chip-opt ${m === v ? 'on' : ''}" data-action="ante-mode" data-v="${v}">${t}</button>`).join('')}</div>
-        ${ANTE_HINT[m] ? `<p class="hint" style="margin-top:6px">${ANTE_HINT[m]}</p>` : ''}</div>`;
+    return `<div class="field" style="margin-top:14px"><span class="field-label">${T('ante.label')}</span>
+        <div class="chips-row" style="margin-top:2px">${['none', 'bb', 'all'].map((v) => `<button class="chip-opt ${m === v ? 'on' : ''}" data-action="ante-mode" data-v="${v}">${T('ante.mode.' + v)}</button>`).join('')}</div>
+        ${m !== 'none' ? `<p class="hint" style="margin-top:6px">${T('ante.hint.' + m)}</p>` : ''}</div>`;
   }
   // 프리셋 아래 '내 구조': 저장한 구조 칩(누르면 불러오기 · × 삭제) + 지금 구조 저장
   function templateField() {
     const cur = S.game.templateName;
     const chips = TPL.map((t) => `<span class="tpl-chip ${t.name === cur ? 'on' : ''}">
         <button class="tpl-load" data-action="tpl-load" data-id="${esc(t.id)}">${esc(t.name)}</button>
-        <button class="tpl-del" data-action="tpl-del" data-id="${esc(t.id)}" aria-label="${esc(t.name)} 삭제">${icon('x')}</button></span>`).join('');
-    return `<div class="field tpl-field"><span class="field-label">내 구조</span>
-        <div class="tpl-row">${chips}<button class="tpl-add" data-action="tpl-save">${icon('plus')} 지금 구조 저장</button></div>
-        ${TPL.length ? '' : '<p class="hint" style="margin-top:6px">자주 쓰는 구조를 저장해 두면 다음에 한 번에 불러올 수 있어요</p>'}</div>`;
+        <button class="tpl-del" data-action="tpl-del" data-id="${esc(t.id)}" aria-label="${T('tpl.deleteAria', { name: esc(t.name) })}">${icon('x')}</button></span>`).join('');
+    return `<div class="field tpl-field"><span class="field-label">${T('tpl.label')}</span>
+        <div class="tpl-row">${chips}<button class="tpl-add" data-action="tpl-save">${icon('plus')} ${T('tpl.saveCur')}</button></div>
+        ${TPL.length ? '' : `<p class="hint" style="margin-top:6px">${T('tpl.hint')}</p>`}</div>`;
   }
   function renderStructure(inSettings) {
     const g = S.game;
-    const presets = Object.keys(PRESETS).map((k) => `<button class="preset ${g.preset === k ? 'on' : ''}" data-action="preset" data-k="${k}"><b>${PRESETS[k].label}</b><span>${PRESETS[k].desc}</span></button>`).join('');
+    const presets = Object.keys(PRESETS).map((k) => `<button class="preset ${g.preset === k ? 'on' : ''}" data-action="preset" data-k="${k}"><b>${presetLabel(k)}</b><span>${presetDesc(k)}</span></button>`).join('');
     const editor = renderLevelEditor();
     const lvMin = sameMin(levels().filter((l) => !l.brk)), brkMin = sameMin(levels().filter((l) => l.brk));
     const hasBrk = levels().some((l) => l.brk);
     const LV_OPTS = [10, 12, 15, 20, 30], BRK_OPTS = [5, 10, 15, 20];
     const otherMin = lvMin && LV_OPTS.indexOf(lvMin) < 0;
-    const timeHint = '<p class="hint" style="margin-top:6px">누르면 모든 레벨에 한 번에 적용돼요</p>';
-    return `<h2 class="sec-title">${inSettings ? '블라인드 구조' : SETUP_BLINDS_TITLE}</h2>
+    const timeHint = `<p class="hint" style="margin-top:6px">${T('struct.timeHint')}</p>`;
+    return `<h2 class="sec-title">${inSettings ? T('struct.title') : setupBlindsTitle()}</h2>
       <div class="preset-grid">${presets}</div>
       ${templateField()}
-      <div class="field" style="margin-top:14px"><span class="field-label">시작 블라인드</span>
-        <div class="chips-row" style="margin-top:2px">${[[100, '50 / 100'], [200, '100 / 200'], [400, '200 / 400'], [600, '300 / 600'], [0, '자동 (100BB)']].map(([v, t]) => `<button class="chip-opt ${(g.startBB || 0) === v ? 'on' : ''}" data-action="start-bb" data-v="${v}">${t}</button>`).join('')}</div>
-        <p class="hint" style="margin-top:6px">시작 칩 ${fmt(g.buyIn.chips)} = 시작 블라인드의 <b>${Math.round(g.buyIn.chips / ((levels().find((l) => !l.brk) || { bb: 1 }).bb))}BB</b> · 가볍게 할 땐 100 / 200 시작이 무난해요</p></div>
+      <div class="field" style="margin-top:14px"><span class="field-label">${T('struct.startBlinds')}</span>
+        <div class="chips-row" style="margin-top:2px">${[[100, '50 / 100'], [200, '100 / 200'], [400, '200 / 400'], [600, '300 / 600'], [0, T('struct.autoBB')]].map(([v, t]) => `<button class="chip-opt ${(g.startBB || 0) === v ? 'on' : ''}" data-action="start-bb" data-v="${v}">${t}</button>`).join('')}</div>
+        <p class="hint" style="margin-top:6px">${T('struct.startHint', { chips: fmt(g.buyIn.chips), bb: Math.round(g.buyIn.chips / ((levels().find((l) => !l.brk) || { bb: 1 }).bb)) })}</p></div>
       ${anteModeField()}
-      ${anteOn() ? `<div class="field" style="margin-top:14px"><span class="field-label">앤티 시작</span>
-        <div class="chips-row" style="margin-top:2px">${[1, 3, 5].map((v) => `<button class="chip-opt ${(g.anteStart || 1) === v ? 'on' : ''}" data-action="ante-start" data-v="${v}">${v}레벨부터</button>`).join('')}</div></div>` : ''}
-      <div class="field" style="margin-top:14px"><span class="field-label">레벨 시간</span>
-        <div class="chips-row" style="margin-top:2px">${LV_OPTS.map((v) => `<button class="chip-opt ${lvMin === v ? 'on' : ''}" data-action="lv-min" data-v="${v}">${v}분</button>`).join('')}<button class="chip-opt ${otherMin ? 'on' : ''}" data-action="lv-min-custom">${otherMin ? `직접 입력 · ${lvMin}분` : '직접 입력'}</button></div>
+      ${anteOn() ? `<div class="field" style="margin-top:14px"><span class="field-label">${T('ante.startLabel')}</span>
+        <div class="chips-row" style="margin-top:2px">${[1, 3, 5].map((v) => `<button class="chip-opt ${(g.anteStart || 1) === v ? 'on' : ''}" data-action="ante-start" data-v="${v}">${T('ante.startChip', { n: v })}</button>`).join('')}</div></div>` : ''}
+      <div class="field" style="margin-top:14px"><span class="field-label">${T('struct.levelTime')}</span>
+        <div class="chips-row" style="margin-top:2px">${LV_OPTS.map((v) => `<button class="chip-opt ${lvMin === v ? 'on' : ''}" data-action="lv-min" data-v="${v}">${mins(v)}</button>`).join('')}<button class="chip-opt ${otherMin ? 'on' : ''}" data-action="lv-min-custom">${customMinLabel(otherMin ? lvMin : 0)}</button></div>
         ${hasBrk ? '' : timeHint}</div>
-      ${hasBrk ? `<div class="field" style="margin-top:14px"><span class="field-label">휴식 시간</span>
-        <div class="chips-row" style="margin-top:2px">${BRK_OPTS.map((v) => `<button class="chip-opt ${brkMin === v ? 'on' : ''}" data-action="brk-min" data-v="${v}">${v}분</button>`).join('')}</div>
+      ${hasBrk ? `<div class="field" style="margin-top:14px"><span class="field-label">${T('struct.breakTime')}</span>
+        <div class="chips-row" style="margin-top:2px">${BRK_OPTS.map((v) => `<button class="chip-opt ${brkMin === v ? 'on' : ''}" data-action="brk-min" data-v="${v}">${mins(v)}</button>`).join('')}</div>
         ${timeHint}</div>` : ''}
-      <p class="hint" style="margin-top:8px">홀덤펍·대회에서 많이 쓰는 블라인드 진행이에요 (1시간마다 휴식).</p>
+      <p class="hint" style="margin-top:8px">${T('struct.presetHint')}</p>
       ${structSummary()}
-      ${inSettings ? editor : `<details class="struct-details" ${UI.structOpen ? 'open' : ''}><summary>레벨 자세히 보기 · 편집 ›</summary>${editor}</details>`}`;
+      ${inSettings ? editor : `<details class="struct-details" ${UI.structOpen ? 'open' : ''}><summary>${T('struct.details')}</summary>${editor}</details>`}`;
   }
+  // '직접 입력' 칩 문구 (다른 시간이 적용돼 있으면 '직접 입력 · 25분')
+  const customMinLabel = (m) => (m ? T('struct.customInputV', { v: mins(m) }) : T('struct.customInput'));
   function renderLevelEditor() {
     let no = 0;
     const hasAnte = anteOn();
     const rows = levels().map((l, i) => {
       const cur = S.started && i === S.clock.level ? 'cur' : '';
-      const del = `<button class="lv-del" data-action="lv-del" data-i="${i}" aria-label="삭제">${icon('x')}</button>`;
+      const del = `<button class="lv-del" data-action="lv-del" data-i="${i}" aria-label="${T('common.delete')}">${icon('x')}</button>`;
       // SB/BB/앤티 는 쉼표로 보여주려고 text 입력칸 사용
       const num = (k) => (k === 'min'
         ? `<input class="input" type="number" inputmode="numeric" min="1" data-lv="${i}" data-k="${k}" value="${l[k]}">`
         : `<input class="input" type="text" inputmode="numeric" autocomplete="off" data-lv="${i}" data-k="${k}" value="${fmt(l[k])}">`);
-      if (l.brk) return `<div class="lv-row brk ${cur}"><span class="lv-no lv-drag" data-i="${i}" aria-label="끌어서 휴식 위치 옮기기">${icon('grip')}</span><span class="brk-label">${icon('coffee')} 휴식</span>${num('min')}${del}</div>`;
+      if (l.brk) return `<div class="lv-row brk ${cur}"><span class="lv-no lv-drag" data-i="${i}" aria-label="${T('lv.dragAria')}">${icon('grip')}</span><span class="brk-label">${icon('coffee')} <span class="brk-text">${T('lv.break')}</span></span>${num('min')}${del}</div>`;
       no++;
       return `<div class="lv-row ${cur}"><span class="lv-no">${no}</span>${num('sb')}${num('bb')}${hasAnte ? num('ante') : ''}${num('min')}${del}</div>`;
     }).join('');
-    return `<div class="lv-table ${hasAnte ? 'has-ante' : ''}"><div class="lv-head"><span style="text-align:center">레벨</span><span>SB</span><span>BB</span>${hasAnte ? '<span>앤티</span>' : ''}<span>분</span><span></span></div>${rows}</div>
+    return `<div class="lv-table ${hasAnte ? 'has-ante' : ''}"><div class="lv-head"><span style="text-align:center">${T('lv.level')}</span><span>SB</span><span>BB</span>${hasAnte ? `<span>${T('lv.ante')}</span>` : ''}<span>${T('lv.min')}</span><span></span></div>${rows}</div>
       <div class="lv-tools">
-        <button class="btn btn-sm" data-action="lv-add">${icon('plus')} 레벨 추가</button>
-        <button class="btn btn-sm" data-action="lv-add-break">${icon('coffee')} 휴식 추가</button>
+        <button class="btn btn-sm" data-action="lv-add">${icon('plus')} ${T('lv.addLevel')}</button>
+        <button class="btn btn-sm" data-action="lv-add-break">${icon('coffee')} ${T('lv.addBreak')}</button>
       </div>
-      <p class="hint" style="margin-top:10px">휴식 줄 왼쪽의 <b>⠿</b> 를 위아래로 끌면 휴식 위치를 옮길 수 있어요.</p>`;
+      <p class="hint" style="margin-top:10px">${T('lv.dragHint')}</p>`;
   }
   function renderCashBlinds() {
     const c = S.game.cash;
     const opts = [[100, 200], [200, 400], [500, 1000], [1000, 2000]];
-    return `<h2 class="sec-title">${S.started ? '블라인드' : SETUP_BLINDS_TITLE}</h2>
-      <div class="grid-2">${numField('스몰 블라인드 (SB)', 'game.cash.sb', c.sb)}${numField('빅 블라인드 (BB)', 'game.cash.bb', c.bb)}</div>
+    return `<h2 class="sec-title">${S.started ? T('cash.blinds') : setupBlindsTitle()}</h2>
+      <div class="grid-2">${numField(T('cash.sb'), 'game.cash.sb', c.sb)}${numField(T('cash.bb'), 'game.cash.bb', c.bb)}</div>
       <div class="chips-row">${opts.map(([s, b]) => `<button class="chip-opt ${c.sb === s && c.bb === b ? 'on' : ''}" data-action="cash-blinds" data-sb="${s}" data-bb="${b}">${fmt(s)} / ${fmt(b)}</button>`).join('')}</div>
       ${anteModeField()}
-      ${anteOn() ? `<div class="grid-2" style="margin-top:4px">${numField(S.game.anteMode === 'bb' ? 'BB 앤티 (BB가 냄)' : '앤티 (1인당)', 'game.cash.ante', c.ante || 0)}</div>` : ''}
-      ${S.started ? '<p class="hint" style="margin-top:10px">바꾼 블라인드는 다음 핸드부터 적용돼요.</p>' : ''}`;
+      ${anteOn() ? `<div class="grid-2" style="margin-top:4px">${numField(T(S.game.anteMode === 'bb' ? 'cash.anteBB' : 'cash.anteAll'), 'game.cash.ante', c.ante || 0)}</div>` : ''}
+      ${S.started ? `<p class="hint" style="margin-top:10px">${T('cash.nextHandHint')}</p>` : ''}`;
   }
 
   // ----- 새 게임 설정
-  const SETUP_BLINDS_TITLE = '<span class="step-no">②</span> 블라인드';
-  // 앱 구성 안내 (클릭 동작 없음)
-  const SETUP_GUIDE = [['clock', '타이머', '블라인드 시계'], ['trophy', '정산', '참가 · 리바이 · 시상 계산'], ['table', '팟 계산', '핸드 진행 · 사이드팟']];
+  const setupBlindsTitle = () => `<span class="step-no">②</span> ${T('setup.step2')}`;
+  // 앱 구성 안내 (클릭 동작 없음): [아이콘, 제목 키, 설명 키]
+  const SETUP_GUIDE = [['clock', 'nav.timer', 'guide.timer'], ['trophy', 'nav.settle', 'guide.settle'], ['table', 'nav.table', 'guide.table']];
+  // 언어 버튼 (처음 화면 · 설정): 지금 언어 이름 표시, 누르면 언어 선택 창
+  const langName = () => { const l = I18N.info(I18N.lang()); return l ? l.name : ''; };
   function renderSetup() {
     const g = S.game;
     const modeCard = (mode, ic, title, sub) => `<button class="mode-card ${g.mode === mode ? 'on' : ''}" data-action="set-mode" data-mode="${mode}">${icon(ic)}<b>${title}</b><span>${sub}</span></button>`;
     return `<div class="setup">
-      <header class="setup-hero"><div class="logo-mark">♠</div><h1>홀덤 매니저</h1><p>친선 홈게임 진행을 한 곳에서</p></header>
-      <div class="setup-guide">${SETUP_GUIDE.map(([ic, title, sub]) => `<div class="guide-item">${icon(ic)}<b>${title}</b><span>${sub}</span></div>`).join('')}</div>
-      <p class="setup-note">플레이어는 시작한 뒤 정산이나 팟 계산 탭에서 언제든 추가할 수 있어요.</p>
+      <header class="setup-hero"><button class="lang-btn" data-action="lang-open" aria-label="${esc(T('lang.title'))}">${icon('globe')}<span>${esc(langName())}</span></button>
+        <div class="logo-mark">♠</div><h1>${T('app.name')}</h1><p>${T('setup.tagline')}</p></header>
+      <div class="setup-guide">${SETUP_GUIDE.map(([ic, title, sub]) => `<div class="guide-item">${icon(ic)}<b>${T(title)}</b><span>${T(sub)}</span></div>`).join('')}</div>
+      <p class="setup-note">${T('setup.note')}</p>
       <section class="card">
-        <h2 class="sec-title"><span class="step-no">①</span> 게임 방식</h2>
+        <h2 class="sec-title"><span class="step-no">①</span> ${T('setup.step1')}</h2>
         <div class="mode-pick">
-          ${modeCard('tournament', 'trophy', '토너먼트', '시간마다 블라인드가 올라가요')}
-          ${modeCard('cash', 'chip', '캐시 게임', '고정 블라인드 · 자유 바이인')}
+          ${modeCard('tournament', 'trophy', T('mode.tournament'), T('setup.tournamentSub'))}
+          ${modeCard('cash', 'chip', T('mode.cash'), T('setup.cashSub'))}
         </div>
-        <div class="field"><label>게임 이름 (선택)</label><input class="input" data-bind="game.name" value="${esc(g.name)}" placeholder="예: 금요일 홈게임" maxlength="20"></div>
+        <div class="field"><label>${T('setup.gameName')}</label><input class="input" data-bind="game.name" value="${esc(g.name)}" placeholder="${esc(T('setup.gameNamePh'))}" maxlength="20"></div>
       </section>
       <section class="card" id="sec-blinds">${isT() ? renderStructure(false) : renderCashBlinds()}</section>
       <section class="card" id="sec-buyin">${renderSetupBuyIn()}</section>
       <div class="setup-footer"><div class="footer-row">
-        <button class="btn btn-gold btn-lg" data-action="start-game">${icon('play')} 시작하기</button></div></div>
+        <button class="btn btn-gold btn-lg" data-action="start-game">${icon('play')} ${T('setup.start')}</button></div></div>
     </div>`;
   }
 
@@ -882,23 +929,21 @@
       const L = levels(), cur = S.clock.level;
       const total = L.filter((l) => !l.brk).length, brksLeft = L.slice(cur + 1).filter((l) => l.brk).length;
       return `
-      <div class="stat"><div class="k">레벨 진행</div><div class="v">${levelNo(cur)}<small>/ ${total}</small></div><div class="s">레벨당 ${(L.find((l) => !l.brk) || { min: 0 }).min}분</div></div>
-      <div class="stat"><div class="k">남은 휴식</div><div class="v">${brksLeft}<small>회</small></div><div class="s" data-clock="nextbreak"></div></div>
-      <div class="stat wide"><div class="k">경과 시간</div><div class="v" data-clock="elapsed">-</div></div>
-      <button class="stat wide stat-cta" data-action="nav" data-screen="players"><div class="k">${icon('users')} 정산 · 팟 계산에 플레이어 추가</div><div class="s">추가하면 칩 · 리바이 · 핸드 진행 · 사이드팟 계산도 쓸 수 있어요</div></button>`;
+      <div class="stat"><div class="k">${T('stats.levelProgress')}</div><div class="v">${levelNo(cur)}<small>/ ${total}</small></div><div class="s">${T('stats.perLevel', { v: mins((L.find((l) => !l.brk) || { min: 0 }).min) })}</div></div>
+      <div class="stat"><div class="k">${T('stats.breaksLeft')}</div><div class="v">${T('stats.breaksLeftV', { n: brksLeft })}</div><div class="s" data-clock="nextbreak"></div></div>
+      <div class="stat wide"><div class="k">${T('stats.elapsed')}</div><div class="v" data-clock="elapsed">-</div></div>
+      <button class="stat wide stat-cta" data-action="nav" data-screen="players"><div class="k">${icon('users')} ${T('stats.addPlayersCta')}</div><div class="s">${T('stats.addPlayersSub')}</div></button>`;
     }
     const alive = activePlayers();
     const chips = sum(alive, (p) => p.stack);
     const avg = alive.length ? chips / alive.length : 0;
     const bb = blindsAt(S.clock.level).bb || 1;
-    const r = S.game.rebuy;
-    const rebuyTxt = !r.on ? '리바이 없음' : rebuyOpen() ? (r.until ? `리바이 Lv ${r.until}까지` : '리바이 계속 가능') : '리바이 마감';
     return `
-      <div class="stat"><div class="k">남은 인원</div><div class="v">${alive.length}<small>/ ${S.players.length}</small></div><div class="s">핸드 #${S.handNo}</div></div>
-      <div class="stat"><div class="k">평균 스택</div><div class="v">${fmt(avg)}</div><div class="s">${(avg / bb).toFixed(1)} BB</div></div>
-      <div class="stat"><div class="k">${W('총 상금', '총 바이인')}</div><div class="v">${won(sum(S.players, (p) => p.invested))}</div><div class="s">총 칩 ${fmt(chips)}</div></div>
-      <div class="stat"><div class="k">리바이 · 애드온</div><div class="v">${sum(S.players, (p) => p.rebuys)} · ${sum(S.players, (p) => p.addons)}</div><div class="s">${rebuyTxt}</div></div>
-      <div class="stat wide"><div class="k">경과 시간</div><div class="v" data-clock="elapsed">-</div></div>`;
+      <div class="stat"><div class="k">${T('stats.remaining')}</div><div class="v">${alive.length}<small>/ ${S.players.length}</small></div><div class="s">${T('stats.handNo', { no: S.handNo })}</div></div>
+      <div class="stat"><div class="k">${T('stats.avgStack')}</div><div class="v">${fmt(avg)}</div><div class="s">${I18N.num(Number((avg / bb).toFixed(1)))} BB</div></div>
+      <div class="stat"><div class="k">${Wt('stats.total')}</div><div class="v">${won(sum(S.players, (p) => p.invested))}</div><div class="s">${T('stats.totalChips', { v: fmt(chips) })}</div></div>
+      <div class="stat"><div class="k">${T('stats.rebuyAddon')}</div><div class="v">${sum(S.players, (p) => p.rebuys)} · ${sum(S.players, (p) => p.addons)}</div><div class="s">${rebuyStatus()}</div></div>
+      <div class="stat wide"><div class="k">${T('stats.elapsed')}</div><div class="v" data-clock="elapsed">-</div></div>`;
   }
   function levelList() {
     let no = 0;
@@ -908,42 +953,42 @@
       if (i < cur - 1) return '';
       const cls = i < cur ? 'past' : i === cur ? 'cur' : '';
       return `<button class="lv-item ${cls} ${l.brk ? 'brk' : ''}" data-action="clock-goto" data-i="${i}">
-        <span class="n">${l.brk ? '휴식' : 'LV ' + no}</span>
-        <span class="b">${l.brk ? '휴식 시간' : fmt(l.sb) + ' / ' + fmt(l.bb) + anteTag(lvAnte(l))}</span>
-        <span class="m">${l.min}분</span></button>`;
+        <span class="n">${l.brk ? T('lv.break') : T('lv.short', { no })}</span>
+        <span class="b">${l.brk ? T('clock.breakTimeLong') : fmt(l.sb) + ' / ' + fmt(l.bb) + anteTag(lvAnte(l))}</span>
+        <span class="m">${mins(l.min)}</span></button>`;
     }).join('');
   }
   // 큰 남은 시간 숫자를 누르면 시작/일시정지 (▶ 버튼과 같은 동작)
-  const clockAria = (c) => `남은 시간 · 눌러서 타이머 ${c.running ? '일시정지' : '시작'}`;
-  const tapHint = (c) => (c.running ? '' : '<div class="tap-hint">숫자를 눌러도 시작·정지돼요</div>');
+  const clockAria = (c) => T(c.running ? 'clock.ariaPause' : 'clock.ariaStart');
+  const tapHint = (c) => (c.running ? '' : `<div class="tap-hint">${T('clock.tapHint')}</div>`);
   function renderClockScreen() {
     if (!isT()) return renderCashStatus();
     const c = S.clock, L = curLevel(), nx = nextBlindLevel(), brk = !!L.brk, bl = blindsAt(c.level);
     return `<div class="clock-screen">
       <section class="clock-main ${brk ? 'is-break' : ''}">
-        <div class="clock-top"><span class="game-name">${esc(S.game.name || '토너먼트')}</span>
-          <button class="btn btn-sm btn-ghost" data-action="focus-on">${icon('full')} 타이머만 보기</button></div>
-        ${!c.running ? '<div class="paused-badge">일시정지</div>' : ''}
+        <div class="clock-top"><span class="game-name">${esc(S.game.name || T('mode.tournament'))}</span>
+          <button class="btn btn-sm btn-ghost" data-action="focus-on">${icon('full')} <span class="btn-text">${T('clock.focus')}</span></button></div>
+        ${!c.running ? `<div class="paused-badge">${T('clock.paused')}</div>` : ''}
         ${brk ? `<div class="break-ico">${icon('coffee')}</div>` : ''}
-        <div class="lvl-label">${brk ? 'BREAK TIME · 휴식 중' : 'LEVEL ' + levelNo(c.level)}</div>
+        <div class="lvl-label">${brk ? T('clock.breakLabel') : T('clock.levelN', { no: levelNo(c.level) })}</div>
         <div class="time ${c.running ? '' : 'paused'}" data-clock="time" data-action="clock-toggle" role="button" tabindex="0" aria-label="${clockAria(c)}">${fmtTime(clockRemain())}</div>
         ${tapHint(c)}
         <div class="progress"><i data-clock="bar"></i></div>
         ${brk
-          ? `<div class="blinds-now"><small>휴식 후 블라인드</small><b>${nx ? fmt(nx.sb) + ' / ' + fmt(nx.bb) : '-'}</b>${nx ? anteLine(lvAnte(nx)) : ''}</div>`
-          : `<div class="blinds-now"><small>BLINDS</small><b>${fmt(bl.sb)} / ${fmt(bl.bb)}</b>${anteLine(lvAnte(bl))}</div>`}
-        <div class="blinds-next">${brk ? '' : nx ? `다음 <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b>${anteTag(lvAnte(nx))} · ` : '마지막 레벨 · '}<span data-clock="nextbreak"></span></div>
+          ? `<div class="blinds-now"><small>${T('clock.blindsAfterBreak')}</small><b>${nx ? fmt(nx.sb) + ' / ' + fmt(nx.bb) : '-'}</b>${nx ? anteLine(lvAnte(nx)) : ''}</div>`
+          : `<div class="blinds-now"><small>${T('clock.blinds')}</small><b>${fmt(bl.sb)} / ${fmt(bl.bb)}</b>${anteLine(lvAnte(bl))}</div>`}
+        <div class="blinds-next">${brk ? '' : nx ? `${T('clock.next')} <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b>${anteTag(lvAnte(nx))} · ` : T('clock.lastLevel') + ' · '}<span data-clock="nextbreak"></span></div>
         <div class="clock-ctrls">
-          <button class="round-btn" data-action="clock-level" data-d="-1" aria-label="이전 레벨">${icon('prev')}</button>
-          <button class="round-btn" data-action="clock-add" data-ms="-60000" aria-label="1분 빼기">−1분</button>
-          <button class="play-btn ${c.running ? 'running' : ''}" data-action="clock-toggle" aria-label="${c.running ? '일시정지' : '시작'}">${icon(c.running ? 'pause' : 'play')}</button>
-          <button class="round-btn" data-action="clock-add" data-ms="60000" aria-label="1분 더하기">+1분</button>
-          <button class="round-btn" data-action="clock-level" data-d="1" aria-label="다음 레벨">${icon('next')}</button>
+          <button class="round-btn" data-action="clock-level" data-d="-1" aria-label="${T('clock.prevLevel')}">${icon('prev')}</button>
+          <button class="round-btn" data-action="clock-add" data-ms="-60000" aria-label="${T('clock.minusMinAria')}">${T('clock.minusMin')}</button>
+          <button class="play-btn ${c.running ? 'running' : ''}" data-action="clock-toggle" aria-label="${T(c.running ? 'clock.pause' : 'clock.start')}">${icon(c.running ? 'pause' : 'play')}</button>
+          <button class="round-btn" data-action="clock-add" data-ms="60000" aria-label="${T('clock.plusMinAria')}">${T('clock.plusMin')}</button>
+          <button class="round-btn" data-action="clock-level" data-d="1" aria-label="${T('clock.nextLevel')}">${icon('next')}</button>
         </div>
       </section>
       <aside class="clock-side">
         <div class="stat-grid">${tournamentStats()}</div>
-        <div class="card"><div class="card-title">블라인드 구조 <button class="btn btn-sm btn-ghost" data-action="nav" data-screen="settings">편집</button></div>
+        <div class="card"><div class="card-title">${T('struct.title')} <button class="btn btn-sm btn-ghost" data-action="nav" data-screen="settings">${T('common.edit')}</button></div>
           <div class="lv-list">${levelList()}</div></div>
       </aside>
     </div>`;
@@ -953,33 +998,36 @@
     const rows = S.players.slice().sort((a, b) => cashNet(b) - cashNet(a)).map((p) => {
       const n = cashNet(p);
       return `<div class="result-row"><span class="avatar sm" style="--c:${p.color}">${esc(initial(p.name))}</span>
-        <span class="rn">${esc(p.name)}<small>${p.status === 'out' ? '퇴장' : fmt(p.stack) + '칩'} · 바이인 ${won(p.invested)}</small></span>
-        <span class="rv ${n > 0 ? 'plus' : n < 0 ? 'minus' : ''}">${signed(n)}${unit()}</span></div>`;
+        <span class="rn">${esc(p.name)}<small>${p.status === 'out' ? T('player.left') : chipsTxt(p.stack)} · ${T('player.buyin', { v: won(p.invested) })}</small></span>
+        <span class="rv ${n > 0 ? 'plus' : n < 0 ? 'minus' : ''}">${swon(n)}</span></div>`;
     }).join('');
+    const playing = seated().filter((p) => p.status === 'in').length, away = seated().filter((p) => p.status === 'away').length;
     return `<div class="clock-screen">
       <section class="clock-main">
-        <div class="clock-top"><span class="game-name">${esc(S.game.name || '캐시 게임')}</span>
-          <button class="btn btn-sm btn-ghost" data-action="focus-on">${icon('full')} 타이머만 보기</button></div>
-        <div class="lvl-label">CASH GAME</div>
-        <div class="blinds-now"><small>BLINDS</small><b style="font-size:clamp(56px, min(15vw, 17vh), 150px)">${fmt(c.sb)} / ${fmt(c.bb)}</b>${anteLine(currentBlinds().ante)}</div>
-        <div class="blinds-next" style="margin-top:12px">경과 시간</div>
+        <div class="clock-top"><span class="game-name">${esc(S.game.name || T('mode.cash'))}</span>
+          <button class="btn btn-sm btn-ghost" data-action="focus-on">${icon('full')} <span class="btn-text">${T('clock.focus')}</span></button></div>
+        <div class="lvl-label">${T('clock.cashGame')}</div>
+        <div class="blinds-now"><small>${T('clock.blinds')}</small><b style="font-size:clamp(56px, min(15vw, 17vh), 150px)">${fmt(c.sb)} / ${fmt(c.bb)}</b>${anteLine(currentBlinds().ante)}</div>
+        <div class="blinds-next" style="margin-top:12px">${T('stats.elapsed')}</div>
         <div class="time" style="font-size:clamp(48px, min(12vw, 13vh), 120px)" data-clock="elapsed"></div>
-        <div class="clock-ctrls"><button class="btn btn-gold btn-lg" data-action="nav" data-screen="table">${icon('table')} 팟 계산으로</button></div>
+        <div class="clock-ctrls"><button class="btn btn-gold btn-lg" data-action="nav" data-screen="table">${icon('table')} ${T('cash.toTable')}</button></div>
       </section>
       <aside class="clock-side">
         <div class="stat-grid">
-          <div class="stat"><div class="k">플레이 중</div><div class="v">${seated().filter((p) => p.status === 'in').length}<small>명</small></div><div class="s">자리 비움 ${seated().filter((p) => p.status === 'away').length}명</div></div>
-          <div class="stat"><div class="k">핸드</div><div class="v">${S.handNo}</div><div class="s">진행한 핸드 수</div></div>
-          <div class="stat"><div class="k">총 바이인</div><div class="v">${won(sum(S.players, (p) => p.invested))}</div><div class="s">추가 바이인 ${sum(S.players, (p) => p.rebuys)}회</div></div>
-          <div class="stat"><div class="k">테이블 칩</div><div class="v">${fmt(sum(alive, (p) => p.stack))}</div><div class="s">${ratioText().replace(/<[^>]+>/g, '')}</div></div>
+          <div class="stat"><div class="k">${T('cash.playing')}</div><div class="v">${T('common.peopleV', { n: playing })}</div><div class="s">${T('cash.awayCount', { n: away })}</div></div>
+          <div class="stat"><div class="k">${T('cash.hands')}</div><div class="v">${S.handNo}</div><div class="s">${T('cash.handsSub')}</div></div>
+          <div class="stat"><div class="k">${T('stats.totalBuyin')}</div><div class="v">${won(sum(S.players, (p) => p.invested))}</div><div class="s">${T('cash.topups', { n: sum(S.players, (p) => p.rebuys) })}</div></div>
+          <div class="stat"><div class="k">${T('cash.tableChips')}</div><div class="v">${fmt(sum(alive, (p) => p.stack))}</div><div class="s">${ratioText().replace(/<[^>]+>/g, '')}</div></div>
         </div>
-        <div class="card"><div class="card-title">${W('현재 손익', '현재 득실')}</div><div class="result-list" style="margin-top:0">${rows || '<div class="empty-note">플레이어가 없어요</div>'}</div></div>
+        <div class="card"><div class="card-title">${Wt('cash.netNow')}</div><div class="result-list" style="margin-top:0">${rows || `<div class="empty-note">${T('cash.noPlayers')}</div>`}</div></div>
       </aside>
     </div>`;
   }
 
   // ----- 테이블 화면
-  const ACT_LABEL = { fold: '폴드', check: '체크', call: '콜', bet: '벳', raise: '레이즈', sb: 'SB', bb: 'BB', ante: '앤티', return: '반환' };
+  // 행동 이름: 'act.fold' · 'act.check' · 'act.call' · 'act.bet' · 'act.raise' · 'act.sb' · 'act.bb' · 'act.ante' · 'act.return'
+  const actLabel = (type) => T('act.' + type);
+  const streetName = (i) => T('street.' + E.STREETS[i]);
   function lastAction(h, id) {
     for (let i = h.log.length - 1; i >= 0; i--) {
       const e = h.log[i];
@@ -993,32 +1041,32 @@
     let clock;
     if (isT()) {
       const L = curLevel(), bl = blindsAt(S.clock.level), run = S.clock.running;
-      clock = `<button class="mini-clock ${run ? '' : 'paused'} ${L.brk ? 'brk' : ''}" data-action="clock-toggle" aria-label="타이머 ${run ? '일시정지' : '시작'}">
-        <span class="mc-lv">${L.brk ? '휴식' : 'LV ' + levelNo(S.clock.level)}</span>
+      clock = `<button class="mini-clock ${run ? '' : 'paused'} ${L.brk ? 'brk' : ''}" data-action="clock-toggle" aria-label="${T(run ? 'clock.ariaPauseTimer' : 'clock.ariaStartTimer')}">
+        <span class="mc-lv">${L.brk ? T('lv.break') : T('lv.short', { no: levelNo(S.clock.level) })}</span>
         <span class="mc-bl">${fmt(bl.sb)}/${fmt(bl.bb)}</span>${anteLabel(lvAnte(bl)) ? `<span class="mc-ante">${anteLabel(lvAnte(bl))}</span>` : ''}
         <span class="mc-time" data-clock="time">${fmtTime(clockRemain())}</span>
         <span class="mc-ico">${icon(run ? 'pause' : 'play')}</span></button>`;
     } else {
-      clock = `<div class="mini-clock" style="padding-right:14px"><span class="mc-lv">CASH</span>
+      clock = `<div class="mini-clock" style="padding-right:14px"><span class="mc-lv">${T('table.cash')}</span>
         <span class="mc-bl">${fmt(S.game.cash.sb)}/${fmt(S.game.cash.bb)}</span>${anteLabel(currentBlinds().ante) ? `<span class="mc-ante">${anteLabel(currentBlinds().ante)}</span>` : ''}<span class="mc-time" data-clock="elapsed"></span></div>`;
     }
-    return `<div class="topbar">${clock}<span class="hand-no">핸드 #${no}</span>
-      <button class="btn btn-icon sm btn-ghost" data-action="fullscreen" aria-label="전체 화면">${icon('full')}</button></div>`;
+    return `<div class="topbar">${clock}<span class="hand-no">${T('stats.handNo', { no })}</span>
+      <button class="btn btn-icon sm btn-ghost" data-action="fullscreen" aria-label="${T('common.fullscreen')}">${icon('full')}</button></div>`;
   }
   function renderCenter() {
     const h = S.hand;
     // 아무도 앉지 않았으면 가운데에 안내
-    const guide = !h && !seated().length ? '<div class="center-guide">빈 자리를 눌러 플레이어를 앉히세요</div>' : '';
+    const guide = !h && !seated().length ? `<div class="center-guide">${T('table.seatGuide')}</div>` : '';
     if (!h && isT() && curLevel().brk) {
       const nx = nextBlindLevel();
       return `<div class="table-center center-break"><div class="break-ico">${icon('coffee')}</div>
-        <div class="pot-label">BREAK TIME</div><div class="center-blinds" data-clock="time">${fmtTime(clockRemain())}</div>
-        <div class="pot-sub">${nx ? `휴식 후 ${fmt(nx.sb)} / ${fmt(nx.bb)}${anteLabel(lvAnte(nx)) ? ' · ' + anteLabel(lvAnte(nx)) : ''}` : '휴식 중'}</div>${guide}</div>`;
+        <div class="pot-label">${T('clock.breakTime')}</div><div class="center-blinds" data-clock="time">${fmtTime(clockRemain())}</div>
+        <div class="pot-sub">${nx ? T('clock.afterBreak', { blinds: blindsTxt(nx) }) : T('clock.onBreak')}</div>${guide}</div>`;
     }
     if (!h) {
       const bl = currentBlinds();
       return `<div class="table-center"><div class="center-logo">♠</div>
-        <div class="pot-label">BLINDS</div><div class="center-blinds">${fmt(bl.sb)} / ${fmt(bl.bb)}</div>${anteLine(bl.ante)}${guide}</div>`;
+        <div class="pot-label">${T('clock.blinds')}</div><div class="center-blinds">${fmt(bl.sb)} / ${fmt(bl.bb)}</div>${anteLine(bl.ante)}${guide}</div>`;
     }
     const seats = Object.values(h.seats);
     const total = E.potTotal(h);   // 앤티 포함
@@ -1027,13 +1075,13 @@
     const pots = h.phase === 'betting' ? E.computePots(h, true).pots : h.pots || [];
     const cards = [0, 1, 2, 3, 4].map((i) => `<span class="card-slot ${i < dealt ? 'dealt' : ''}" style="${i < UI.shownDealt ? 'animation:none' : ''}"></span>`).join('');
     UI.shownDealt = dealt;
-    const pill = h.phase === 'showdown' ? '<span class="street-pill sd">쇼다운</span>' : h.phase === 'done' ? '<span class="street-pill">핸드 종료</span>' : `<span class="street-pill">${E.STREETS[h.street]}</span>`;
+    const pill = h.phase === 'showdown' ? `<span class="street-pill sd">${T('table.showdown')}</span>` : h.phase === 'done' ? `<span class="street-pill">${T('table.handOver')}</span>` : `<span class="street-pill">${streetName(h.street)}</span>`;
     return `<div class="table-center">${pill}
       <div class="board">${cards}</div>
-      <div class="pot-label">POT</div>
+      <div class="pot-label">${T('table.pot')}</div>
       <div class="pot-amount">${fmt(total)}</div>
-      ${streetBets && total > streetBets ? `<div class="pot-sub">가운데 ${fmt(total - streetBets)} · 베팅 ${fmt(streetBets)}</div>` : ''}
-      ${pots.length > 1 ? `<div class="side-pots">${pots.map((p, i) => `<span class="side-pot">${i ? '사이드' + i : '메인'} <b>${fmt(p.amount)}</b></span>`).join('')}</div>` : ''}
+      ${streetBets && total > streetBets ? `<div class="pot-sub">${T('table.potSplit', { mid: fmt(total - streetBets), bets: fmt(streetBets) })}</div>` : ''}
+      ${pots.length > 1 ? `<div class="side-pots">${pots.map((p, i) => `<span class="side-pot">${i ? T('table.sideN', { i }) : T('table.main')} <b>${fmt(p.amount)}</b></span>`).join('')}</div>` : ''}
     </div>`;
   }
   function renderSeats() {
@@ -1046,7 +1094,7 @@
     seated().forEach((p) => { if (p.seat >= 1 && p.seat <= MAX_SEATS && !bySeat[p.seat]) bySeat[p.seat] = p; });
     const emptySeat = (n) => (h
       ? `<div class="seat empty locked" data-slot="${n - 1}" aria-hidden="true"><div class="seat-card"><span class="empty-no">${n}</span></div></div>`
-      : `<button class="seat empty" data-action="seat-add" data-n="${n}" data-slot="${n - 1}" aria-label="${n}번 자리에 앉히기"><div class="seat-card"><span class="empty-no">+ ${n}번</span></div></button>`);
+      : `<button class="seat empty" data-action="seat-add" data-n="${n}" data-slot="${n - 1}" aria-label="${T('seat.sitAria', { s: n })}"><div class="seat-card"><span class="empty-no">${T('seat.emptyN', { s: n })}</span></div></button>`);
     const seatHtml = (p) => {
       const hs = h ? h.seats[p.id] : null;
       const cls = ['seat'];
@@ -1057,16 +1105,16 @@
         if (h || p.status !== 'in' || p.stack <= 0) {
           cls.push('idle');
           labelCls = 'idle';
-          label = p.status === 'away' ? '자리 비움' : p.stack <= 0 ? '칩 없음' : '대기';
+          label = p.status === 'away' ? T('player.away') : p.stack <= 0 ? T('player.noChips') : T('seat.waiting');
         } else cls.push('btn-target');
       } else {
-        if (hs.folded) { cls.push('folded'); label = '폴드'; labelCls = 'fold'; }
-        else if (hs.allIn && hs.stack === 0) { stackTxt = 'ALL-IN'; stackCls = 'allin'; }
+        if (hs.folded) { cls.push('folded'); label = actLabel('fold'); labelCls = 'fold'; }
+        else if (hs.allIn && hs.stack === 0) { stackTxt = T('seat.allinBig'); stackCls = 'allin'; }
         if (h.phase === 'betting') {
           if (h.actorId === p.id) cls.push('acting');
           if (!hs.folded) {
             const e = lastAction(h, p.id);
-            if (e) { label = e.allIn ? '올인' : ACT_LABEL[e.type]; labelCls = e.allIn ? 'allin' : e.type; }
+            if (e) { label = e.allIn ? T('act.allin') : actLabel(e.type); labelCls = e.allIn ? 'allin' : e.type; }
           }
           if (hs.street > 0) bets += `<div class="bet" data-bet="${p.id}"><span class="chip-ico"></span>${fmt(hs.street)}</div>`;
         }
@@ -1213,33 +1261,33 @@
   function renderPrePanel() {
     const el = eligible();
     // '다음 핸드'를 실수로 눌렀을 때 칩 분배 전으로 돌아가는 버튼
-    const revert = S.lastHand ? '<button class="btn btn-sm btn-ghost revert-btn" data-action="hand-revert">↶ 직전 핸드 되돌리기</button>' : '';
+    const revert = S.lastHand ? `<button class="btn btn-sm btn-ghost revert-btn" data-action="hand-revert">↶ ${T('pre.revert')}</button>` : '';
     if (el.length < 2) {
       const few = seated().length < 2;
       const waiting = S.players.filter((p) => !p.seat && p.status !== 'out').length;
-      return `<div class="pre"><div class="pre-info"><div class="pre-title">${few ? '자리에 2명 이상 앉으면 핸드를 시작할 수 있어요' : '핸드를 시작할 수 없어요'}</div>
-        <div class="hint" style="margin-top:4px">${few ? `테이블의 빈 자리를 누르면 플레이어를 앉힐 수 있어요${waiting ? ` · 자리 없이 기다리는 사람 ${waiting}명` : ''}.` : '칩이 있는 플레이어가 2명 이상 앉아 있어야 해요 (자리 비움 · 칩 없음 제외).'}</div>${revert}</div>
-        <div class="pre-actions"><button class="btn btn-lg btn-ghost" data-action="nav" data-screen="players">${icon('trophy')} 정산 탭에서 보기</button></div></div>`;
+      return `<div class="pre"><div class="pre-info"><div class="pre-title">${T(few ? 'pre.needTwoSeated' : 'pre.cannotStart')}</div>
+        <div class="hint" style="margin-top:4px">${few ? T('pre.seatHint') + (waiting ? ' · ' + T('pre.waiting', { n: waiting }) : '') : T('pre.needChips')}</div>${revert}</div>
+        <div class="pre-actions"><button class="btn btn-lg btn-ghost" data-action="nav" data-screen="players">${icon('trophy')} ${T('pre.toSettle')}</button></div></div>`;
     }
     const pos = previewPositions(), bl = currentBlinds();
     const nm = (id) => esc(player(id).name);
     return `<div class="pre">
       <div class="pre-info">
-        <div class="pre-title">핸드 #${S.handNo + 1} 준비 · ${el.length}명</div>
+        <div class="pre-title">${T('pre.title', { no: S.handNo + 1, n: el.length })}</div>
         <div class="pre-pos">
           <span><i class="pos-chip d">D</i><b>${nm(pos.d)}</b></span>
           <span><i class="pos-chip sb">SB</i><b>${nm(pos.sb)}</b> ${fmt(bl.sb)}</span>
-          <span><i class="pos-chip bb">BB</i><b>${nm(pos.bb)}</b> ${fmt(bl.bb)}${bl.ante > 0 && S.game.anteMode === 'bb' ? ` <span class="ante-tag">+ BB앤티 ${fmt(bl.ante)}</span>` : ''}</span>
-          ${bl.ante > 0 && S.game.anteMode === 'all' ? `<span><i class="pos-chip ante">A</i>전원 <b>${fmt(bl.ante)}</b></span>` : ''}
+          <span><i class="pos-chip bb">BB</i><b>${nm(pos.bb)}</b> ${fmt(bl.bb)}${bl.ante > 0 && S.game.anteMode === 'bb' ? ` <span class="ante-tag">+ ${T('ante.bbTag', { v: fmt(bl.ante) })}</span>` : ''}</span>
+          ${bl.ante > 0 && S.game.anteMode === 'all' ? `<span><i class="pos-chip ante">A</i>${T('pre.allAnte', { v: `<b>${fmt(bl.ante)}</b>` })}</span>` : ''}
         </div>
-        <div class="hint" style="margin-top:6px">좌석을 누르면 딜러 버튼을 옮길 수 있어요</div>
-        ${isT() && !S.clock.running ? '<div class="warn-line">● 블라인드 타이머가 멈춰 있어요 — 위 시계를 눌러 시작하세요</div>' : ''}
-        ${isT() && curLevel().brk ? '<div class="warn-line">● 지금은 휴식 시간이에요</div>' : ''}
+        <div class="hint" style="margin-top:6px">${T('pre.buttonHint')}</div>
+        ${isT() && !S.clock.running ? `<div class="warn-line">● ${T('pre.timerStopped')}</div>` : ''}
+        ${isT() && curLevel().brk ? `<div class="warn-line">● ${T('pre.onBreak')}</div>` : ''}
         ${revert}
       </div>
       <div class="pre-actions">
-        <button class="btn btn-lg btn-ghost" data-action="random-button">${icon('shuffle')} 버튼 랜덤</button>
-        <button class="btn btn-gold btn-lg" data-action="hand-start">${icon('play')} 핸드 시작</button>
+        <button class="btn btn-lg btn-ghost" data-action="random-button">${icon('shuffle')} ${T('pre.randomButton')}</button>
+        <button class="btn btn-gold btn-lg" data-action="hand-start">${icon('play')} ${T('pre.startHand')}</button>
       </div></div>`;
   }
   function renderLog(h) {
@@ -1247,9 +1295,9 @@
     h.log.forEach((e) => {
       if (e.type === 'return') return;
       if ((e.type === 'sb' || e.type === 'bb') && !e.amount) return;   // 앤티로 올인해 블라인드를 못 낸 경우
-      if (e.street !== st) { st = e.street; out += `<span class="log-street">${E.STREETS[st]}</span>`; }
+      if (e.street !== st) { st = e.street; out += `<span class="log-street">${streetName(st)}</span>`; }
       const p = player(e.id);
-      const lab = e.allIn && e.type !== 'sb' && e.type !== 'bb' ? '올인' : ACT_LABEL[e.type];
+      const lab = e.allIn && e.type !== 'sb' && e.type !== 'bb' ? T('act.allin') : actLabel(e.type);
       const amt = e.amount != null && e.type !== 'fold' && e.type !== 'check' ? ' ' + fmt(e.amount) : '';
       out += `<span class="log-item"><b>${esc(p ? p.name : '?')}</b> ${lab}${amt}</span>`;
     });
@@ -1263,83 +1311,84 @@
   }
   function renderRaiseBox(h, L) {
     const pre = h.street === 0 && h.currentBet === h.bb;
-    const quick = pre ? [['2.5BB', 'x2.5'], ['3BB', 'x3'], ['4BB', 'x4']] : [['½팟', 'p0.5'], ['¾팟', 'p0.75'], ['팟', 'p1']];
+    const quick = pre ? [['2.5BB', 'x2.5'], ['3BB', 'x3'], ['4BB', 'x4']] : [[T('raise.halfPot'), 'p0.5'], [T('raise.threeQuarterPot'), 'p0.75'], [T('raise.pot'), 'p1']];
     return `<div class="raise-top">
-        <button class="step-btn" data-action="raise-step" data-d="-1" aria-label="줄이기">${icon('minus')}</button>
-        <div class="raise-amt"><small>${L.isBet ? '벳' : '레이즈'} 금액 (총액)</small>
+        <button class="step-btn" data-action="raise-step" data-d="-1" aria-label="${T('raise.less')}">${icon('minus')}</button>
+        <div class="raise-amt"><small>${T(L.isBet ? 'raise.betTotal' : 'raise.raiseTotal')}</small>
           <input class="raise-input" type="text" inputmode="numeric" data-raise-input value="${fmt(UI.raiseTo)}"></div>
-        <button class="step-btn" data-action="raise-step" data-d="1" aria-label="늘리기">${icon('plus')}</button>
-        <button class="step-btn raise-close" data-action="raise-close" aria-label="닫기">${icon('x')}</button>
+        <button class="step-btn" data-action="raise-step" data-d="1" aria-label="${T('raise.more')}">${icon('plus')}</button>
+        <button class="step-btn raise-close" data-action="raise-close" aria-label="${T('common.close')}">${icon('x')}</button>
       </div>
-      <input class="slider" type="range" min="${L.minTo}" max="${L.maxTo}" step="${h.unit}" value="${UI.raiseTo}" data-raise-slider aria-label="금액 조절">
-      <div class="raise-quick"><button data-action="raise-set" data-v="min">최소</button>${quick.map(([t, v]) => `<button data-action="raise-set" data-v="${v}">${t}</button>`).join('')}<button data-action="raise-set" data-v="max">올인</button></div>`;
+      <input class="slider" type="range" min="${L.minTo}" max="${L.maxTo}" step="${h.unit}" value="${UI.raiseTo}" data-raise-slider aria-label="${T('raise.sliderAria')}">
+      <div class="raise-quick"><button data-action="raise-set" data-v="min">${T('raise.min')}</button>${quick.map(([t, v]) => `<button data-action="raise-set" data-v="${v}">${t}</button>`).join('')}<button data-action="raise-set" data-v="max">${T('act.allin')}</button></div>`;
   }
   function renderActPanel() {
     const h = S.hand, L = E.legal(h), p = player(L.id);
     const key = h.no + ':' + h.log.length;
     if (UI.raiseKey !== key) { UI.raiseKey = key; UI.raiseTo = L.minTo; if (!wide()) UI.raiseOpen = false; }
-    const verb = L.isBet ? '벳' : '레이즈';
-    const btns = [`<button class="act-btn act-fold" data-action="act" data-type="fold">폴드</button>`];
+    const verb = actLabel(L.isBet ? 'bet' : 'raise');
+    const btns = [`<button class="act-btn act-fold" data-action="act" data-type="fold">${actLabel('fold')}</button>`];
     btns.push(L.canCheck
-      ? '<button class="act-btn act-check" data-action="act" data-type="check">체크</button>'
-      : `<button class="act-btn act-call" data-action="act" data-type="call">${L.callIsAllIn ? '콜 · 올인' : '콜'}<small>${fmt(L.callAmt)}</small></button>`);
+      ? `<button class="act-btn act-check" data-action="act" data-type="check">${actLabel('check')}</button>`
+      : `<button class="act-btn act-call" data-action="act" data-type="call">${L.callIsAllIn ? T('act.callAllin') : actLabel('call')}<small>${fmt(L.callAmt)}</small></button>`);
     if (L.canRaise) {
       btns.push(`<button class="act-btn act-raise" data-action="raise-main">${UI.raiseOpen || wide() ? verb : verb + ' ›'}<small data-raise-label>${fmt(UI.raiseTo)}</small></button>`);
-      btns.push(`<button class="act-btn act-allin" data-action="act" data-type="allin">올인<small>${fmt(L.maxTo)}</small></button>`);
+      btns.push(`<button class="act-btn act-allin" data-action="act" data-type="allin">${T('act.allin')}<small>${fmt(L.maxTo)}</small></button>`);
     }
     const gridCls = btns.length === 4 ? '' : btns.length === 3 ? 'three' : 'two';
-    const na = L.callIsAllIn ? '스택이 부족해서 콜하면 올인이에요' : '이번 차례에는 레이즈할 수 없어요<br><span class="hint">앞선 올인이 최소 레이즈에 못 미쳐 콜 또는 폴드만 가능해요</span>';
+    const na = L.callIsAllIn ? T('raise.naShort') : `${T('raise.naTitle')}<br><span class="hint">${T('raise.naSub')}</span>`;
     return `<div class="panel-act">
       <div class="act-side">
         <div class="actor"><span class="avatar" style="--c:${p.color}">${esc(initial(p.name))}</span>
-          <div class="actor-body"><div class="actor-name"><b>${esc(p.name)}</b><span class="turn-tag">차례</span></div>
-          <div class="actor-pills"><span>스택 <b>${fmt(L.stack)}</b></span><span class="${L.toCall ? 'need' : 'free'}">${L.toCall ? `콜 <b>${fmt(L.callAmt)}</b>` : '체크 가능'}</span><span>팟 <b>${fmt(L.pot)}</b></span></div></div></div>
+          <div class="actor-body"><div class="actor-name"><b>${esc(p.name)}</b><span class="turn-tag">${T('act.turn')}</span></div>
+          <div class="actor-pills"><span>${T('act.stack', { v: `<b>${fmt(L.stack)}</b>` })}</span><span class="${L.toCall ? 'need' : 'free'}">${L.toCall ? T('act.toCall', { v: `<b>${fmt(L.callAmt)}</b>` }) : T('act.canCheck')}</span><span>${T('act.pot', { v: `<b>${fmt(L.pot)}</b>` })}</span></div></div></div>
         <div class="act-log">${renderLog(h)}</div>
       </div>
       <div class="raise-box">${L.canRaise ? renderRaiseBox(h, L) : `<div class="raise-na">${na}</div>`}</div>
       <div class="act-main">
         <div class="act-grid ${gridCls}">${btns.join('')}</div>
         <div class="act-tools">
-          <button class="btn btn-sm" data-action="undo" ${S.undo.length ? '' : 'disabled'}>${icon('undo')} 되돌리기</button>
-          <button class="btn btn-sm btn-ghost" data-action="hand-cancel">핸드 취소</button>
+          <button class="btn btn-sm" data-action="undo" ${S.undo.length ? '' : 'disabled'}>${icon('undo')} ${T('common.undo')}</button>
+          <button class="btn btn-sm btn-ghost" data-action="hand-cancel">${T('act.cancelHand')}</button>
         </div>
       </div></div>`;
   }
+  const potName = (i) => (i === 0 ? T('table.mainPot') : T('table.sidePotN', { i }));
   function renderShowdownPanel() {
     const h = S.hand;
     const ready = h.sel.every((s) => s.length > 0);
     const nm = (id) => esc(player(id).name);
     const cards = h.pots.map((pot, i) => {
       const single = pot.eligible.length === 1, sel = h.sel[i];
-      const note = single ? '혼자 남은 팟 — 자동 지급' : sel.length > 1 ? `스플릿 ${sel.length}명 · 1인당 약 ${fmt(pot.amount / sel.length)}` : sel.length ? '승자 선택됨' : '승자를 누르세요 (동점이면 여러 명)';
+      const note = single ? T('sd.single') : sel.length > 1 ? T('sd.split', { n: sel.length, v: fmt(pot.amount / sel.length) }) : sel.length ? T('sd.picked') : T('sd.pick');
       return `<div class="pot-card ${UI.activePot === i ? 'active' : ''} ${sel.length ? 'resolved' : ''}" data-action="pot-focus" data-i="${i}">
-        <div class="pot-card-head"><span>${i === 0 ? '메인팟' : '사이드팟 ' + i} · ${pot.eligible.length}명</span><b>${fmt(pot.amount)}</b></div>
+        <div class="pot-card-head"><span>${potName(i)} · ${T('common.people', { n: pot.eligible.length })}</span><b>${fmt(pot.amount)}</b></div>
         <div class="pot-elig">${pot.eligible.map((id) => `<button class="pchip ${sel.indexOf(id) >= 0 ? 'on' : ''}" data-action="toggle-winner" data-i="${i}" data-id="${id}" ${single ? 'disabled' : ''}>
           <span class="avatar" style="--c:${player(id).color}">${esc(initial(player(id).name))}</span>${nm(id)}</button>`).join('')}</div>
         <div class="pot-note">${note}</div></div>`;
     }).join('');
     const refunds = Object.keys(h.refunds || {}).map((id) => `${nm(id)} ${fmt(h.refunds[id])}`).join(', ');
-    return `<div class="sd-head"><b>쇼다운</b>
-        <span class="hint">${h.pots.length > 1 ? `팟이 ${h.pots.length}개로 나뉘었어요 · 메인팟부터 승자를 고르면 사이드팟은 자동으로 채워져요` : '이긴 사람을 선택하세요'}</span>
-        ${h.runout ? '<span class="tag gold">올인 — 리버까지 카드를 모두 깔아주세요</span>' : ''}</div>
+    return `<div class="sd-head"><b>${T('table.showdown')}</b>
+        <span class="hint">${h.pots.length > 1 ? T('sd.multi', { n: h.pots.length }) : T('sd.pickWinner')}</span>
+        ${h.runout ? `<span class="tag gold">${T('sd.runout')}</span>` : ''}</div>
       <div class="pot-cards">${cards}</div>
-      ${refunds ? `<p class="hint" style="margin-top:8px">돌려받는 칩: ${refunds}</p>` : ''}
+      ${refunds ? `<p class="hint" style="margin-top:8px">${T('sd.refunds', { list: refunds })}</p>` : ''}
       <div class="sd-actions">
-        <button class="btn btn-lg" data-action="undo" aria-label="되돌리기" ${S.undo.length ? '' : 'disabled'}>${icon('undo')}</button>
-        <button class="btn btn-gold btn-lg" data-action="sd-confirm" ${ready ? '' : 'disabled'}>${icon('chip')} 칩 분배</button>
+        <button class="btn btn-lg" data-action="undo" aria-label="${T('common.undo')}" ${S.undo.length ? '' : 'disabled'}>${icon('undo')}</button>
+        <button class="btn btn-gold btn-lg" data-action="sd-confirm" ${ready ? '' : 'disabled'}>${icon('chip')} ${T('sd.confirm')}</button>
       </div>`;
   }
   function renderDonePanel() {
     const h = S.hand;
     const nm = (id) => esc(player(id).name);
-    const pots = h.pots.map((pot, i) => `<div>${h.pots.length > 1 ? (i === 0 ? '메인팟' : '사이드팟 ' + i) : '팟'} <b>${fmt(pot.amount)}</b> → <b>${pot.winners.map(nm).join(', ')}</b>${pot.winners.length > 1 ? ' (스플릿)' : ''}</div>`).join('');
+    const pots = h.pots.map((pot, i) => `<div>${h.pots.length > 1 ? potName(i) : T('table.potWord')} <b>${fmt(pot.amount)}</b> → <b>${pot.winners.map(nm).join(', ')}</b>${pot.winners.length > 1 ? ` (${T('done.split')})` : ''}</div>`).join('');
     const deltas = h.ring.map((id) => ({ id, d: h.final[id] - h.seats[id].start })).filter((x) => x.d !== 0).sort((a, b) => b.d - a.d);
-    return `<div class="done-head"><b>핸드 #${h.no} 종료</b>${h.uncontested ? '<span class="tag">모두 폴드</span>' : ''}</div>
+    return `<div class="done-head"><b>${T('done.title', { no: h.no })}</b>${h.uncontested ? `<span class="tag">${T('done.allFold')}</span>` : ''}</div>
       <div class="done-pots">${pots}</div>
       <div class="done-deltas">${deltas.map((x) => `<span class="delta-chip"><span class="avatar" style="--c:${player(x.id).color}">${esc(initial(player(x.id).name))}</span>${nm(x.id)} <b class="${x.d > 0 ? 'plus' : 'minus'}">${signed(x.d)}</b></span>`).join('')}</div>
       <div class="sd-actions">
-        <button class="btn btn-lg" data-action="undo" aria-label="되돌리기">${icon('undo')}</button>
-        <button class="btn btn-gold btn-lg" data-action="hand-next">다음 핸드 ${icon('next')}</button>
+        <button class="btn btn-lg" data-action="undo" aria-label="${T('common.undo')}">${icon('undo')}</button>
+        <button class="btn btn-gold btn-lg" data-action="hand-next">${T('done.nextHand')} ${icon('next')}</button>
       </div>`;
   }
 
@@ -1347,12 +1396,12 @@
   // 캐시 게임 플레이어 카드
   function pcard(p) {
     const tags = [];
-    if (inHand(p.id)) tags.push('<span class="tag gold">핸드 중</span>');
-    if (p.status === 'away') tags.push('<span class="tag">자리 비움</span>');
-    if (p.status === 'in' && p.stack <= 0) tags.push('<span class="tag red">칩 없음</span>');
+    if (inHand(p.id)) tags.push(`<span class="tag gold">${T('player.inHand')}</span>`);
+    if (p.status === 'away') tags.push(`<span class="tag">${T('player.away')}</span>`);
+    if (p.status === 'in' && p.stack <= 0) tags.push(`<span class="tag red">${T('player.noChips')}</span>`);
     const n = cashNet(p);
-    const sub = `바이인 ${won(p.invested)}${p.rebuys ? ` (추가 ${p.rebuys}회)` : ''}`;
-    const right = `<b>${p.status === 'out' ? '퇴장' : fmt(p.stack)}</b><small class="${n > 0 ? 'plus' : n < 0 ? 'minus' : ''}">${signed(n)}${unit()}</small>`;
+    const sub = T('player.buyin', { v: won(p.invested) }) + (p.rebuys ? ` (${T('player.topupsN', { n: p.rebuys })})` : '');
+    const right = `<b>${p.status === 'out' ? T('player.left') : fmt(p.stack)}</b><small class="${n > 0 ? 'plus' : n < 0 ? 'minus' : ''}">${swon(n)}</small>`;
     return `<button class="pcard ${p.status === 'out' ? 'out' : ''}" data-action="player-sheet" data-id="${p.id}">
       <span class="seat-no">${p.seat || '–'}</span>
       <span class="avatar" style="--c:${p.color}">${esc(initial(p.name))}</span>
@@ -1360,55 +1409,52 @@
       <span class="pstack">${right}</span></button>`;
   }
   // 횟수 요약: "바이인 1 · 리엔트리 1 · 리바이 2 · 애드온 1"
-  const countText = (p) => [`바이인 ${p.buyins || 0}`, p.reentries ? `리엔트리 ${p.reentries}` : '', p.rebuys ? `리바이 ${p.rebuys}` : '', p.addons ? `애드온 ${p.addons}` : ''].filter(Boolean).join(' · ');
-  // 칩 가치 문구 (예: "1칩 = 1P")
-  const chipValueText = () => ratioText().replace(/<[^>]+>/g, '').split(' · ')[1];
+  const countText = (p) => [T('count.buyin', { v: p.buyins || 0 }), p.reentries ? T('count.reentry', { v: p.reentries }) : '', p.rebuys ? T('count.rebuy', { v: p.rebuys }) : '', p.addons ? T('count.addon', { v: p.addons }) : ''].filter(Boolean).join(' · ');
   // 지난 판 멤버 중 지금 목록에 없는 이름
   function importCandidates() {
     const have = new Set(S.players.map((p) => String(p.name || '').trim()));
     return (S.lastNames || []).map((n) => String(n || '').trim()).filter((n, i, a) => n && !have.has(n) && a.indexOf(n) === i);
   }
   function settleHead() {
-    return `<div class="page-head"><h1 class="page-title">정산</h1>
+    return `<div class="page-head"><h1 class="page-title">${T('nav.settle')}</h1>
         <div class="row wrap head-btns">
-          ${importCandidates().length ? `<button class="btn btn-ghost" data-action="import-open">${icon('users')} 지난 판 멤버 불러오기</button>` : ''}
-          ${seated().length >= 2 ? `<button class="btn btn-ghost" data-action="seat-shuffle">${icon('shuffle')} 자리 섞기</button>` : ''}
-          <button class="btn btn-gold" data-action="add-player">${icon('plus')} 참가 추가</button></div></div>`;
+          ${importCandidates().length ? `<button class="btn btn-ghost" data-action="import-open">${icon('users')} ${T('import.title')}</button>` : ''}
+          ${seated().length >= 2 ? `<button class="btn btn-ghost" data-action="seat-shuffle">${icon('shuffle')} ${T('settle.shuffle')}</button>` : ''}
+          <button class="btn btn-gold" data-action="add-player">${icon('plus')} ${T('settle.addPlayer')}</button></div></div>`;
   }
-  // 시상 방식별 이름 · 수정 버튼 문구 · 안내
-  const PAY_WORD = { pct: '비율', fixed: '금액', prize: '상품' };
-  const payModeNote = (mode) => (mode === 'fixed' ? '참가 인원과 상관없이 정한 금액을 줘요'
-    : mode === 'prize' ? '순위별로 정한 상품을 줘요' : `${W('상금 풀', '총 포인트')}을 정한 비율대로 나눠요`);
+  // 시상 방식별 이름 · 수정 버튼 문구 · 안내 (사전: 'pay.mode.<방식>' · 'pay.edit.<방식>' · 'pay.note.<방식>')
+  const payModeNote = (mode) => (mode === 'pct' ? Wt('pay.note.pct') : T('pay.note.' + mode));
   // 시상 방식 선택 칩 [비율 %][고정 금액][상품] — 누르면 그 방식 편집 상태로
-  const payModeChips = (cur) => `<div class="chips-row pay-modes" role="group" aria-label="시상 방식">${PAY_MODES.map(([k, t]) =>
-    `<button class="chip-opt ${cur === k ? 'on' : ''}" data-action="pay-mode" data-v="${k}" aria-pressed="${cur === k}">${t}</button>`).join('')}</div>`;
+  const payModeChips = (cur) => `<div class="chips-row pay-modes" role="group" aria-label="${T('pay.modeAria')}">${PAY_MODES.map((k) =>
+    `<button class="chip-opt ${cur === k ? 'on' : ''}" data-action="pay-mode" data-v="${k}" aria-pressed="${cur === k}">${T('pay.mode.' + k)}</button>`).join('')}</div>`;
   // 고정 금액 합계가 상금 풀(총 포인트)보다 크면 안내 (저장은 막지 않음 · 참가자가 없어 풀이 0이면 생략)
-  const fixedOverNote = (total, pool) => (pool > 0 && total > pool ? `${W('상금 풀', '총 포인트')}(${won(pool)})보다 많아요` : '');
+  const fixedOverNote = (total, pool) => (pool > 0 && total > pool ? Wt('pay.over', { v: won(pool) }) : '');
+  const placeTxt = (i) => T('pay.place', { place: i });   // '1등' · '1st'
   // 시상 카드 (보기 / 수정)
   function payoutCard() {
     const pool = prizePool(), pay = S.game.payout, mode = payMode();
     if (UI.payEdit) return payoutEditor(pool);
     const places = prizePlaces();
     const rows = places.map((pl, i) => {
-      const head = `<div class="pay-row ${i === 0 ? 'first' : ''} ${pl.amount == null ? 'text' : ''}"><span class="pay-rk">${pl.place}등</span>`;
+      const head = `<div class="pay-row ${i === 0 ? 'first' : ''} ${pl.amount == null ? 'text' : ''}"><span class="pay-rk">${placeTxt(pl.place)}</span>`;
       if (pl.amount == null) return `${head}<b class="pay-prize">${esc(pl.label)}</b></div>`;
       return `${head}<span class="pay-pc">${pl.pct != null ? pl.pct + '%' : ''}</span><b class="pay-amt">${pl.label}</b></div>`;
     }).join('');
     const manual = mode !== 'pct' || !pay.auto;
     const warns = [];
-    if (manual && S.players.length && places.length > S.players.length) warns.push(`시상 순위(${places.length}등)가 참가 인원(${S.players.length}명)보다 많아요`);
+    if (manual && S.players.length && places.length > S.players.length) warns.push(T('pay.tooManyPlaces', { places: places.length, n: S.players.length }));
     const total = mode === 'fixed' ? sum(places, (pl) => pl.amount) : 0;
-    if (mode === 'fixed' && fixedOverNote(total, pool)) warns.push(`고정 금액 합계(${won(total)})가 ${fixedOverNote(total, pool)}`);
-    const note = mode === 'pct' ? (pay.auto ? '참가 인원에 따라 자동으로 바뀌어요' : '직접 정한 비율이에요')
-      : mode === 'fixed' ? `${payModeNote(mode)} · 합계 ${won(total)}` : payModeNote(mode);
+    if (mode === 'fixed' && fixedOverNote(total, pool)) warns.push(T('pay.fixedOver', { total: won(total), over: fixedOverNote(total, pool) }));
+    const note = mode === 'pct' ? T(pay.auto ? 'pay.autoNote' : 'pay.manualNote')
+      : mode === 'fixed' ? `${payModeNote(mode)} · ${T('pay.sumV', { v: won(total) })}` : payModeNote(mode);
     return `<section class="card pay-card">
-      <div class="card-title"><span class="ct-name">${icon('trophy')} 시상</span><span class="row ct-tools">
-        ${mode === 'pct' && !pay.auto ? '<button class="btn btn-sm btn-ghost" data-action="pay-auto">자동으로</button>' : ''}
-        <button class="btn btn-sm" data-action="pay-edit">${PAY_WORD[mode]} 수정</button></span></div>
+      <div class="card-title"><span class="ct-name">${icon('trophy')} ${T('pay.title')}</span><span class="row ct-tools">
+        ${mode === 'pct' && !pay.auto ? `<button class="btn btn-sm btn-ghost" data-action="pay-auto">${T('pay.toAuto')}</button>` : ''}
+        <button class="btn btn-sm" data-action="pay-edit">${T('pay.edit.' + mode)}</button></span></div>
       ${payModeChips(mode)}
-      ${rows ? `<div class="pay-list">${rows}</div>` : '<div class="empty-note">참가자가 2명 이상이면 시상 금액이 계산돼요</div>'}
+      ${rows ? `<div class="pay-list">${rows}</div>` : `<div class="empty-note">${T('pay.empty')}</div>`}
       ${warns.map((w) => `<div class="warn-line">● ${w}</div>`).join('')}
-      <p class="hint" style="margin-top:10px">${note} · ${W('상금 풀', '총 포인트')} ${won(pool)}</p></section>`;
+      <p class="hint" style="margin-top:10px">${note} · ${Wt('pay.pool')} ${won(pool)}</p></section>`;
   }
   // 편집 시작 값: 저장된 설정이 있으면 그대로, 고정 금액 · 상품을 처음 고르면 기본 순위 수만큼 빈 칸
   function payDraftInit(mode) {
@@ -1424,56 +1470,56 @@
   function payDraftState(mode, d) {
     if (mode === 'fixed') {
       const total = sum(d, (x) => x);
-      if (d.some((x) => !(x > 0))) return { total, ok: false, msg: '<span class="minus">비어 있는 순위가 있어요 — 금액을 입력하세요</span>' };
+      if (d.some((x) => !(x > 0))) return { total, ok: false, msg: `<span class="minus">${T('pay.emptyFixed')}</span>` };
       const over = fixedOverNote(total, prizePool());
-      return { total, ok: true, msg: `합계 <b>${won(total)}</b>${over ? ` <span class="pay-over">· ${over}</span>` : ''}` };
+      return { total, ok: true, msg: `${T('pay.sumV', { v: `<b>${won(total)}</b>` })}${over ? ` <span class="pay-over">· ${over}</span>` : ''}` };
     }
     if (mode === 'prize') {
-      if (d.some((x) => !cleanPrize(x))) return { total: 0, ok: false, msg: '<span class="minus">비어 있는 순위가 있어요 — 상품을 입력하세요</span>' };
-      return { total: 0, ok: true, msg: `<b>${d.length}개</b> 순위에 상품을 줘요` };
+      if (d.some((x) => !cleanPrize(x))) return { total: 0, ok: false, msg: `<span class="minus">${T('pay.emptyPrize')}</span>` };
+      return { total: 0, ok: true, msg: T('pay.prizeCount', { n: d.length }) };
     }
     const total = sum(d, (x) => x);
-    if (d.some((x) => !(x > 0))) return { total, ok: false, msg: '<span class="minus">비어 있는 순위가 있어요 — 비율을 입력하세요</span>' };
-    if (!is100(total)) return { total, ok: false, msg: `<span class="minus">합계 <b>${pctRound(total)}%</b> — 100%가 되어야 저장할 수 있어요</span>` };
-    return { total, ok: true, msg: '합계 <b>100%</b>' };
+    if (d.some((x) => !(x > 0))) return { total, ok: false, msg: `<span class="minus">${T('pay.emptyPct')}</span>` };
+    if (!is100(total)) return { total, ok: false, msg: `<span class="minus">${T('pay.pctNot100', { v: `<b>${pctRound(total)}%</b>` })}</span>` };
+    return { total, ok: true, msg: T('pay.sumV', { v: '<b>100%</b>' }) };
   }
   // 순위 한 줄 입력칸 (비율: 숫자 % · 고정 금액: 쉼표 표시 숫자 · 상품: 자유 문구)
   function payEditInput(mode, x, i) {
-    const rk = `${i + 1}등`;
-    if (mode === 'fixed') return `<span class="pay-input"><input class="input" type="text" inputmode="numeric" autocomplete="off" maxlength="11" data-pay-i="${i}" value="${x > 0 ? fmt(x) : ''}" placeholder="금액" aria-label="${rk} 금액"><i>${unit()}</i></span>`;
-    if (mode === 'prize') return `<span class="pay-input text"><input class="input" type="text" autocomplete="off" maxlength="${PRIZE_LEN}" data-pay-i="${i}" value="${esc(x)}" placeholder="예: 치킨 기프티콘" aria-label="${rk} 상품"></span>`;
-    return `<span class="pay-input"><input class="input" type="number" inputmode="decimal" min="0.1" max="100" step="0.1" data-pay-i="${i}" value="${x > 0 ? x : ''}" aria-label="${rk} 비율"><i>%</i></span>`;
+    const rk = placeTxt(i + 1);
+    if (mode === 'fixed') return `<span class="pay-input"><input class="input" type="text" inputmode="numeric" autocomplete="off" maxlength="11" data-pay-i="${i}" value="${x > 0 ? fmt(x) : ''}" placeholder="${esc(T('pay.amountPh'))}" aria-label="${esc(T('pay.amountAria', { place: rk }))}"><i>${unit()}</i></span>`;
+    if (mode === 'prize') return `<span class="pay-input text"><input class="input" type="text" autocomplete="off" maxlength="${PRIZE_LEN}" data-pay-i="${i}" value="${esc(x)}" placeholder="${esc(T('pay.prizePh'))}" aria-label="${esc(T('pay.prizeAria', { place: rk }))}"></span>`;
+    return `<span class="pay-input"><input class="input" type="number" inputmode="decimal" min="0.1" max="100" step="0.1" data-pay-i="${i}" value="${x > 0 ? x : ''}" aria-label="${esc(T('pay.pctAria', { place: rk }))}"><i>%</i></span>`;
   }
   function payoutEditor(pool) {
     const mode = UI.payEdit.mode, d = payDraft(), st = payDraftState(mode, d), pay = S.game.payout;
     const amts = mode === 'pct' ? payoutAmounts(pool, d) : [];
-    const rows = d.map((x, i) => `<div class="pay-edit-row ${mode === 'pct' ? '' : 'wide'}"><span class="pay-rk">${i + 1}등</span>
+    const rows = d.map((x, i) => `<div class="pay-edit-row ${mode === 'pct' ? '' : 'wide'}"><span class="pay-rk">${placeTxt(i + 1)}</span>
         ${payEditInput(mode, x, i)}
         ${mode === 'pct' ? `<b class="pay-amt" data-pay-amt="${i}">${won(amts[i])}</b>` : ''}</div>`).join('');
     // 다른 방식에서 비율로 바꾸는 중이거나 직접 정한 비율이면 '자동으로' 도 고를 수 있게
-    const autoBtn = mode === 'pct' && (payMode() !== 'pct' || !pay.auto) ? '<button class="btn btn-sm btn-ghost" data-action="pay-auto">자동으로</button>' : '';
+    const autoBtn = mode === 'pct' && (payMode() !== 'pct' || !pay.auto) ? `<button class="btn btn-sm btn-ghost" data-action="pay-auto">${T('pay.toAuto')}</button>` : '';
     return `<section class="card pay-card editing">
-      <div class="card-title"><span class="ct-name">${icon('trophy')} 시상 ${PAY_WORD[mode]} 수정</span>${autoBtn ? `<span class="row ct-tools">${autoBtn}</span>` : ''}</div>
+      <div class="card-title"><span class="ct-name">${icon('trophy')} ${T('pay.editTitle.' + mode)}</span>${autoBtn ? `<span class="row ct-tools">${autoBtn}</span>` : ''}</div>
       ${payModeChips(mode)}
       <p class="hint pay-mode-note">${payModeNote(mode)}</p>
       <div class="pay-list">${rows}</div>
       <div class="row wrap" style="margin-top:12px">
-        <button class="btn btn-sm" data-action="pay-add" ${d.length >= PAY_MAX ? 'disabled' : ''}>${icon('plus')} 순위 추가</button>
-        <button class="btn btn-sm" data-action="pay-del" ${d.length <= 1 ? 'disabled' : ''}>${icon('minus')} 마지막 순위 삭제</button></div>
+        <button class="btn btn-sm" data-action="pay-add" ${d.length >= PAY_MAX ? 'disabled' : ''}>${icon('plus')} ${T('pay.addPlace')}</button>
+        <button class="btn btn-sm" data-action="pay-del" ${d.length <= 1 ? 'disabled' : ''}>${icon('minus')} ${T('pay.delPlace')}</button></div>
       <p class="pay-sum" data-pay-sum>${st.msg}</p>
-      <div class="m-actions"><button class="btn" data-action="pay-cancel">취소</button><button class="btn btn-gold" data-action="pay-save" ${st.ok ? '' : 'disabled'}>저장</button></div></section>`;
+      <div class="m-actions"><button class="btn" data-action="pay-cancel">${T('common.cancel')}</button><button class="btn btn-gold" data-action="pay-save" ${st.ok ? '' : 'disabled'}>${T('common.save')}</button></div></section>`;
   }
   // 플레이 중 한 줄: 이름(누르면 시트) + 빠른 버튼
   function liveRow(p, aliveCount) {
     const g = S.game, locked = inHand(p.id), dis = locked ? 'disabled' : '';
     const tags = [];
-    if (locked) tags.push('<span class="tag gold">핸드 중</span>');
-    if (S.finished && aliveCount === 1) tags.push('<span class="tag gold">우승</span>');
-    else if (p.stack <= 0) tags.push('<span class="tag red">칩 없음</span>');
+    if (locked) tags.push(`<span class="tag gold">${T('player.inHand')}</span>`);
+    if (S.finished && aliveCount === 1) tags.push(`<span class="tag gold">${T('player.winner')}</span>`);
+    else if (p.stack <= 0) tags.push(`<span class="tag red">${T('player.noChips')}</span>`);
     const btns = [];
-    if (g.rebuy.on && rebuyOpen()) btns.push(`<button class="sbtn gold" data-action="s-rebuy" data-id="${p.id}" ${dis}>+리바이</button>`);
-    if (g.addon.on) btns.push(`<button class="sbtn gold" data-action="s-addon" data-id="${p.id}" ${dis}>+애드온</button>`);
-    if (aliveCount > 1) btns.push(`<button class="sbtn red" data-action="s-out" data-id="${p.id}" ${dis}>탈락</button>`);
+    if (g.rebuy.on && rebuyOpen()) btns.push(`<button class="sbtn gold" data-action="s-rebuy" data-id="${p.id}" ${dis}>+${T('rebuy.word')}</button>`);
+    if (g.addon.on) btns.push(`<button class="sbtn gold" data-action="s-addon" data-id="${p.id}" ${dis}>+${T('addon.word')}</button>`);
+    if (aliveCount > 1) btns.push(`<button class="sbtn red" data-action="s-out" data-id="${p.id}" ${dis}>${T('player.bust')}</button>`);
     return `<div class="srow ${locked ? 'locked' : ''}">
       <button class="srow-main" data-action="player-sheet" data-id="${p.id}">
         <span class="seat-no">${p.seat || '–'}</span>
@@ -1481,7 +1527,7 @@
         <span class="pinfo"><span class="pname">${esc(p.name)} ${tags.join('')}</span><span class="psub">${countText(p)} · ${won(p.invested)}</span></span>
         <span class="srow-more" aria-hidden="true">›</span></button>
       ${btns.length ? `<div class="srow-acts">${btns.join('')}</div>` : ''}
-      ${locked ? '<p class="srow-note">핸드 진행 중이에요 · 핸드가 끝나면 처리할 수 있어요</p>' : ''}</div>`;
+      ${locked ? `<p class="srow-note">${T('player.lockedNote')}</p>` : ''}</div>`;
   }
   // 탈락 한 줄: 순위 · 이름 · 엔트리 횟수 · 시상 배지 (+ 리엔트리)
   function outRow(p, places) {
@@ -1489,52 +1535,52 @@
     const canRe = g.rebuy.on && rebuyOpen();
     return `<div class="srow out">
       <button class="srow-main" data-action="player-sheet" data-id="${p.id}">
-        <span class="rank-no">${rk}<small>위</small></span>
+        <span class="rank-no">${T('settle.rankNo', { place: rk })}</span>
         <span class="avatar sm" style="--c:${p.color}">${esc(initial(p.name))}</span>
-        <span class="pinfo"><span class="pname">${esc(p.name)}</span><span class="psub">엔트리 ${entryOf(p)}회 · ${won(p.invested)}</span></span>
-        ${hasPrize(pl) ? `<span class="prize-badge ${pl.amount == null ? 'text' : ''}" title="${esc(pl.label)}"><small>시상</small><span class="pb-v">${esc(pl.label)}</span></span>` : ''}</button>
-      ${canRe ? `<div class="srow-acts"><button class="sbtn gold" data-action="s-reenter" data-id="${p.id}">리엔트리 · ${won(g.buyIn.won)}</button></div>` : ''}</div>`;
+        <span class="pinfo"><span class="pname">${esc(p.name)}</span><span class="psub">${T('player.entries', { n: entryOf(p) })} · ${won(p.invested)}</span></span>
+        ${hasPrize(pl) ? `<span class="prize-badge ${pl.amount == null ? 'text' : ''}" title="${esc(pl.label)}"><small>${T('pay.badge')}</small><span class="pb-v">${esc(pl.label)}</span></span>` : ''}</button>
+      ${canRe ? `<div class="srow-acts"><button class="sbtn gold" data-action="s-reenter" data-id="${p.id}">${T('reentry.word')} · ${won(g.buyIn.won)}</button></div>` : ''}</div>`;
   }
+  // 엔트리 요약 "엔트리 12 (리엔트리 2)"
+  const entrySummary = () => { const re = reentryCount(); return T('settle.entries', { v: entryCount() }) + (re ? ` (${T('count.reentry', { v: re })})` : ''); };
   // 게임이 끝났을 때 맨 위 결과 카드
   function resultCard() {
     const list = standings(), champ = list[0], places = prizePlaces();
-    const re = reentryCount();
     const rows = list.slice(0, Math.max(1, places.length)).map((p, i) => {
       const pl = places[i];
       const v = !hasPrize(pl) ? '–' : pl.amount == null ? esc(pl.label) : `${pl.label}${pl.pct != null ? `<small>${pl.pct}%</small>` : ''}`;
       return `<div class="result-row ${i === 0 ? 'first' : ''}"><span class="rk">${i + 1}</span>
-        <span class="rn">${esc(p.name)}<small>엔트리 ${entryOf(p)}회 · ${won(p.invested)}</small></span>
+        <span class="rn">${esc(p.name)}<small>${T('player.entries', { n: entryOf(p) })} · ${won(p.invested)}</small></span>
         <span class="rv ${pl && pl.amount == null ? 'text' : ''}">${v}</span></div>`;
     }).join('');
     return `<section class="card result-card">
       <div class="rc-head"><div class="trophy">${icon('trophy')}</div>
-        <div class="rc-text"><div class="rc-k">게임 종료</div><h2 class="rc-title">${esc(champ.name)} 우승!</h2>
-        <p class="hint">엔트리 ${entryCount()}${re ? ` (리엔트리 ${re})` : ''} · ${W('상금 풀', '총 포인트')} ${won(prizePool())}</p></div></div>
+        <div class="rc-text"><div class="rc-k">${T('result.gameOver')}</div><h2 class="rc-title">${T('result.champ', { name: esc(champ.name) })}</h2>
+        <p class="hint">${entrySummary()} · ${Wt('pay.pool')} ${won(prizePool())}</p></div></div>
       <div class="result-list">${rows}</div>
-      <div class="rc-actions"><button class="btn" data-action="copy-result">${icon('copy')} 결과 복사</button>
-        <button class="btn btn-gold" data-action="new-game">새 판 시작</button></div></section>`;
+      <div class="rc-actions"><button class="btn" data-action="copy-result">${icon('copy')} ${T('result.copy')}</button>
+        <button class="btn btn-gold" data-action="new-game">${T('result.newRound')}</button></div></section>`;
   }
   function renderPlayersT() {
-    const g = S.game, r = g.rebuy;
+    const g = S.game;
     const alive = S.players.filter((p) => p.status !== 'out').sort((a, b) => (a.seat || 99) - (b.seat || 99));
     const out = S.players.filter((p) => p.status === 'out').sort((a, b) => b.outSeq - a.outSeq);
     const places = prizePlaces(), mode = payMode(), re = reentryCount();
-    const payTxt = mode === 'fixed' ? '고정 금액' : mode === 'prize' ? '상품' : g.payout.auto ? '자동' : '직접 설정';
-    const rebuyTxt = !r.on ? '리바이 없음' : rebuyOpen() ? (r.until ? `리바이 Lv ${r.until}까지` : '리바이 계속 가능') : '리바이 마감';
+    const payTxt = mode === 'fixed' ? T('pay.mode.fixed') : mode === 'prize' ? T('pay.mode.prize') : T(g.payout.auto ? 'pay.auto' : 'pay.manual');
     const stats = `
-      <div class="stat"><div class="k">엔트리</div><div class="v">${entryCount()}</div><div class="s">${re ? `리엔트리 ${re} 포함` : '리엔트리 없음'}</div></div>
-      <div class="stat"><div class="k">남은 인원</div><div class="v">${alive.length}<small>/ ${S.players.length}</small></div><div class="s">${rebuyTxt}</div></div>
-      <div class="stat"><div class="k">${W('상금 풀', '총 포인트')}</div><div class="v">${won(prizePool())}</div><div class="s">리바이 ${sum(S.players, (p) => p.rebuys || 0)} · 애드온 ${sum(S.players, (p) => p.addons || 0)}</div></div>
-      <div class="stat"><div class="k">시상 인원</div><div class="v">${places.length}<small>명</small></div><div class="s">${payTxt}</div></div>`;
+      <div class="stat"><div class="k">${T('settle.entriesK')}</div><div class="v">${entryCount()}</div><div class="s">${re ? T('settle.reentryIncl', { v: re }) : T('settle.noReentry')}</div></div>
+      <div class="stat"><div class="k">${T('stats.remaining')}</div><div class="v">${alive.length}<small>/ ${S.players.length}</small></div><div class="s">${rebuyStatus()}</div></div>
+      <div class="stat"><div class="k">${Wt('pay.pool')}</div><div class="v">${won(prizePool())}</div><div class="s">${T('count.rebuy', { v: sum(S.players, (p) => p.rebuys || 0) })} · ${T('count.addon', { v: sum(S.players, (p) => p.addons || 0) })}</div></div>
+      <div class="stat"><div class="k">${T('settle.paidPlaces')}</div><div class="v">${T('common.peopleV', { n: places.length })}</div><div class="s">${payTxt}</div></div>`;
     return `<div class="page settle">
       ${settleHead()}
       ${S.finished && alive.length === 1 ? resultCard() : ''}
       <div class="stat-row">${stats}</div>
       ${payoutCard()}
-      <div class="section-label">플레이 중 · ${alive.length}명</div>
-      <div class="settle-list">${alive.map((p) => liveRow(p, alive.length)).join('') || '<div class="empty-note">‘+ 참가 추가’를 눌러 참가자를 넣으세요</div>'}</div>
-      ${out.length ? `<div class="section-label">탈락 · ${out.length}명</div><div class="settle-list">${out.map((p) => outRow(p, places)).join('')}</div>` : ''}
-      <p class="hint" style="margin-top:18px">핸드를 기록하지 않아도 참가 · 리바이 · 애드온 횟수와 탈락 순서만 누르면 시상이 자동으로 계산돼요. 이름을 누르면 칩 수정 · 자리 이동 · 횟수 취소 · 탈락 취소를 할 수 있어요.</p>
+      <div class="section-label">${T('settle.playing', { n: alive.length })}</div>
+      <div class="settle-list">${alive.map((p) => liveRow(p, alive.length)).join('') || `<div class="empty-note">${T('settle.emptyT')}</div>`}</div>
+      ${out.length ? `<div class="section-label">${T('settle.busted', { n: out.length })}</div><div class="settle-list">${out.map((p) => outRow(p, places)).join('')}</div>` : ''}
+      <p class="hint" style="margin-top:18px">${T('settle.hintT')}</p>
     </div>`;
   }
   // 캐시 손익 줄 (정산 화면 · 결과 창 공통)
@@ -1542,53 +1588,53 @@
     return S.players.slice().sort((a, b) => cashNet(b) - cashNet(a)).map((p, i) => {
       const n = cashNet(p);
       return `<div class="result-row"><span class="rk">${i + 1}</span>
-        <span class="rn">${esc(p.name)}<small>바이인 ${won(p.invested)} → ${won(Math.round(cashValue(p)))}</small></span>
-        <span class="rv ${n > 0 ? 'plus' : n < 0 ? 'minus' : ''}">${signed(n)}${unit()}</span></div>`;
+        <span class="rn">${esc(p.name)}<small>${T('player.buyin', { v: won(p.invested) })} → ${won(Math.round(cashValue(p)))}</small></span>
+        <span class="rv ${n > 0 ? 'plus' : n < 0 ? 'minus' : ''}">${swon(n)}</span></div>`;
     }).join('');
   }
-  const cashNetNote = () => W('남은 칩을 돈으로 바꿨을 때의 손익이에요', '남은 칩을 포인트로 환산한 득실이에요') + ` (${chipValueText()})`;
+  const cashNetNote = () => Wt('cash.netNote') + ` (${chipValueText()})`;
   function renderPlayersC() {
     const alive = S.players.filter((p) => p.status !== 'out').sort((a, b) => (a.seat || 99) - (b.seat || 99));
     const out = S.players.filter((p) => p.status === 'out').sort((a, b) => b.outSeq - a.outSeq);
     const chips = sum(alive, (p) => p.stack);
-    const stats = `<div class="stat"><div class="k">앉은 인원</div><div class="v">${seated().length}<small>/ ${MAX_SEATS}</small></div></div>
-         <div class="stat"><div class="k">테이블 칩</div><div class="v">${fmt(chips)}</div></div>
-         <div class="stat"><div class="k">총 바이인</div><div class="v">${won(prizePool())}</div></div>
-         <div class="stat"><div class="k">칩 가치</div><div class="v" style="font-size:18px">${chipValueText()}</div></div>`;
+    const stats = `<div class="stat"><div class="k">${T('settle.seated')}</div><div class="v">${seated().length}<small>/ ${MAX_SEATS}</small></div></div>
+         <div class="stat"><div class="k">${T('cash.tableChips')}</div><div class="v">${fmt(chips)}</div></div>
+         <div class="stat"><div class="k">${T('stats.totalBuyin')}</div><div class="v">${won(prizePool())}</div></div>
+         <div class="stat"><div class="k">${T('settle.chipValue')}</div><div class="v" style="font-size:18px">${chipValueText()}</div></div>`;
     return `<div class="page settle">
       ${settleHead()}
       <div class="stat-row">${stats}</div>
       <section class="card">
-        <div class="card-title"><span class="ct-name">${icon('chip')} ${W('손익', '득실')}</span>
-          ${S.players.length ? `<button class="btn btn-sm" data-action="copy-result">${icon('copy')} 결과 복사</button>` : ''}</div>
-        ${S.players.length ? `<div class="result-list">${cashRows()}</div>` : '<div class="empty-note">‘+ 참가 추가’를 눌러 플레이어를 넣으세요</div>'}
+        <div class="card-title"><span class="ct-name">${icon('chip')} ${Wt('cash.net')}</span>
+          ${S.players.length ? `<button class="btn btn-sm" data-action="copy-result">${icon('copy')} ${T('result.copy')}</button>` : ''}</div>
+        ${S.players.length ? `<div class="result-list">${cashRows()}</div>` : `<div class="empty-note">${T('settle.emptyC')}</div>`}
         <p class="hint" style="margin-top:10px">${cashNetNote()}.</p></section>
-      <div class="section-label">플레이 중 · ${alive.length}명</div>
-      <div class="player-grid">${alive.map(pcard).join('') || '<div class="empty-note">플레이 중인 사람이 없어요</div>'}</div>
-      ${out.length ? `<div class="section-label">퇴장 · ${out.length}명</div><div class="player-grid">${out.map(pcard).join('')}</div>` : ''}
-      <p class="hint" style="margin-top:18px">플레이어를 누르면 추가 바이인 · 칩 수정 · 자리 비움 · ${W('정산', '결과 확인')}을 할 수 있어요.</p>
+      <div class="section-label">${T('settle.playing', { n: alive.length })}</div>
+      <div class="player-grid">${alive.map(pcard).join('') || `<div class="empty-note">${T('settle.noneplaying')}</div>`}</div>
+      ${out.length ? `<div class="section-label">${T('settle.left', { n: out.length })}</div><div class="player-grid">${out.map(pcard).join('')}</div>` : ''}
+      <p class="hint" style="margin-top:18px">${Wt('settle.hintC')}</p>
     </div>`;
   }
   const renderPlayers = () => (isT() ? renderPlayersT() : renderPlayersC());
 
   // ----- 결과 복사
   function resultText() {
-    const head = `[홀덤 매니저] ${gameTitle()} 결과`;
+    const head = T('copy.head', { app: T('app.name'), title: gameTitle() });
     if (!isT()) {
-      const lines = [head, `총 바이인 ${won(prizePool())} · ${chipValueText()}`];
+      const lines = [head, `${T('stats.totalBuyin')} ${won(prizePool())} · ${chipValueText()}`];
       S.players.slice().sort((a, b) => cashNet(b) - cashNet(a)).forEach((p) => {
-        lines.push(`${p.name} ${signed(cashNet(p))}${unit()} (바이인 ${won(p.invested)} → ${won(Math.round(cashValue(p)))})`);
+        lines.push(`${p.name} ${swon(cashNet(p))} (${T('player.buyin', { v: won(p.invested) })} → ${won(Math.round(cashValue(p)))})`);
       });
       return lines.join('\n');
     }
-    const list = standings(), places = prizePlaces(), re = reentryCount();
-    const lines = [head, `엔트리 ${entryCount()}${re ? ` (리엔트리 ${re})` : ''} · 총 ${won(prizePool())}`];
+    const list = standings(), places = prizePlaces();
+    const lines = [head, `${entrySummary()} · ${T('copy.total', { v: won(prizePool()) })}`];
     const n = Math.min(list.length, Math.max(1, places.length));
     // 금액이면 "1위 민수 50,000P", 상품이면 "1위 민수 · 치킨 기프티콘"
     const prizeText = (pl) => (!hasPrize(pl) ? '' : pl.amount == null ? ' · ' + pl.label : ' ' + pl.label);
-    list.slice(0, n).forEach((p, i) => lines.push(`${i + 1}위 ${p.name}${prizeText(places[i])}`));
-    const rest = list.slice(n).map((p, i) => `${n + i + 1}위 ${p.name}`);
-    if (rest.length) lines.push('탈락 순위: ' + rest.join(', '));
+    list.slice(0, n).forEach((p, i) => lines.push(`${T('rank.n', { place: i + 1 })} ${p.name}${prizeText(places[i])}`));
+    const rest = list.slice(n).map((p, i) => `${T('rank.n', { place: n + i + 1 })} ${p.name}`);
+    if (rest.length) lines.push(T('copy.rest', { list: rest.join(', ') }));
     return lines.join('\n');
   }
   // 클립보드 API → 안 되면 textarea + execCommand('copy') → 그래도 안 되면 직접 복사할 수 있게 보여주기
@@ -1613,74 +1659,93 @@
       if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); ok = true; }
     } catch (e) { ok = false; }
     if (!ok) ok = copyByTextarea(text);
-    if (ok) return toast('결과를 복사했어요 — 카톡에 붙여넣기 하세요', 'ok');
-    openModal(`<h3 class="m-title">결과 복사</h3><p class="m-body">자동 복사가 안 되는 환경이에요. 아래 글을 길게 눌러 복사하세요.</p>
+    if (ok) return toast(T('copy.done'), 'ok');
+    openModal(`<h3 class="m-title">${T('result.copy')}</h3><p class="m-body">${T('copy.manual')}</p>
       <textarea class="input copy-area" readonly>${esc(text)}</textarea>
-      <div class="m-actions"><button class="btn" data-action="modal-close">닫기</button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.close')}</button></div>`);
   }
 
   // ----- 지난 판 멤버 불러오기
   function openImport() {
     const list = importCandidates();
-    if (!list.length) return toast('불러올 지난 판 멤버가 없어요');
+    if (!list.length) return toast(T('import.none'));
     UI.importList = list;
     UI.importSel = list.map(() => true);
-    openModal(`<h3 class="m-title">지난 판 멤버 불러오기</h3>
-      <p class="m-body">참가할 사람을 고르세요 · 바이인 1회(${won(S.game.buyIn.won)})로 추가돼요</p>
+    openModal(`<h3 class="m-title">${T('import.title')}</h3>
+      <p class="m-body">${T('import.body', { v: won(S.game.buyIn.won) })}</p>
       <div class="import-tools"><button class="btn btn-sm btn-ghost" data-action="import-all" data-import-all></button><span class="hint" data-import-count></span></div>
       <div class="import-chips">${list.map((name, i) => `<button class="pchip on" data-action="import-toggle" data-i="${i}" aria-pressed="true"><span class="avatar" style="--c:${COLORS[i % COLORS.length]}">${esc(initial(name))}</span>${esc(name)}</button>`).join('')}</div>
       <p class="hint" style="margin-top:10px" data-import-note></p>
-      <div class="m-actions"><button class="btn" data-action="modal-close">취소</button><button class="btn btn-gold" data-action="import-save" data-import-save></button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.cancel')}</button><button class="btn btn-gold" data-action="import-save" data-import-save></button></div>`);
     updateImportUi();
   }
   function updateImportUi() {
     const n = UI.importSel.filter(Boolean).length, all = n === UI.importList.length, free = freeSeats().length;
     $$('[data-action="import-toggle"]').forEach((b) => { const on = !!UI.importSel[+b.dataset.i]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     const allBtn = $('[data-import-all]');
-    if (allBtn) allBtn.textContent = all ? '전체 해제' : '전체 선택';
+    if (allBtn) allBtn.textContent = T(all ? 'import.clearAll' : 'import.selectAll');
     const cnt = $('[data-import-count]');
-    if (cnt) cnt.textContent = `${n}명 선택`;
+    if (cnt) cnt.textContent = T('import.selected', { n });
     const note = $('[data-import-note]');
-    if (note) note.textContent = n > free ? `빈 자리가 ${free}개라 ${n - free}명은 자리 없이 추가돼요 (팟 계산 탭에서 나중에 앉힐 수 있어요).` : '';
+    if (note) note.textContent = n > free ? T('import.noSeatNote', { free, extra: n - free }) : '';
     const ok = $('[data-import-save]');
-    if (ok) { ok.textContent = n ? `${n}명 추가` : '추가'; ok.disabled = !n; }
+    if (ok) { ok.textContent = n ? T('import.addN', { n }) : T('common.add'); ok.disabled = !n; }
+  }
+
+  // ----- 언어 선택 (설정 화면 칩 · 처음 화면 버튼 → 창)
+  // 'auto' + 사전이 있는 언어들 (각 언어 자기 이름으로)
+  function langOptions() {
+    const auto = I18N.info(I18N.resolve('auto', navLangs()));
+    return [{ code: 'auto', name: T('lang.auto'), sub: auto ? auto.name : '' }].concat(I18N.available().map((l) => ({ code: l.code, name: l.name, sub: '' })));
+  }
+  const langPref = () => (S.prefs.lang && S.prefs.lang !== 'auto' && I18N.has(S.prefs.lang) ? S.prefs.lang : 'auto');
+  const langChips = () => `<div class="chips-row lang-chips">${langOptions().map((o) =>
+    `<button class="chip-opt ${langPref() === o.code ? 'on' : ''}" data-action="set-lang" data-v="${o.code}" ${o.code !== 'auto' ? `lang="${o.code}"` : ''}>${esc(o.name)}${o.sub ? ` <small>· ${esc(o.sub)}</small>` : ''}</button>`).join('')}</div>`;
+  function openLangPicker() {
+    openModal(`<h3 class="m-title">${icon('globe')} ${T('lang.title')}</h3>
+      <div class="lang-list">${langOptions().map((o) => `<button class="lang-opt ${langPref() === o.code ? 'on' : ''}" data-action="set-lang" data-v="${o.code}" ${o.code !== 'auto' ? `lang="${o.code}"` : ''}><b>${esc(o.name)}</b>${o.sub ? `<span>${esc(o.sub)}</span>` : ''}</button>`).join('')}</div>
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.close')}</button></div>`);
   }
 
   // ----- 설정 화면
   function renderSettings() {
     const g = S.game, t = isT();
     return `<div class="page narrow">
-      <div class="page-head"><h1 class="page-title">설정</h1></div>
+      <div class="page-head"><h1 class="page-title">${T('nav.settings')}</h1></div>
       <section class="card">
-        <h2 class="sec-title">게임</h2>
-        <div class="field"><label>게임 이름</label><input class="input" data-bind="game.name" value="${esc(g.name)}" placeholder="${t ? '토너먼트' : '캐시 게임'}" maxlength="20"></div>
-        <p class="hint" style="margin-top:10px">게임 방식: <b>${t ? '토너먼트' : '캐시 게임'}</b> · 방식을 바꾸려면 새 게임을 시작하세요.</p>
+        <h2 class="sec-title">${T('settings.game')}</h2>
+        <div class="field"><label>${T('settings.gameName')}</label><input class="input" data-bind="game.name" value="${esc(g.name)}" placeholder="${esc(modeName())}" maxlength="20"></div>
+        <p class="hint" style="margin-top:10px">${T('settings.modeHint', { mode: `<b>${modeName()}</b>` })}</p>
       </section>
       <section class="card" id="sec-buyin">${renderBuyIn()}</section>
       <section class="card" id="sec-blinds">${t ? renderStructure(true) : renderCashBlinds()}</section>
       <section class="card">
-        <h2 class="sec-title">알림 · 화면</h2>
-        ${t ? toggleRow('prefs.sound', '레벨업 알림음', '블라인드가 오를 때 소리로 알려줘요', S.prefs.sound) : ''}
-        ${toggleRow('prefs.vibrate', '진동', t ? '블라인드업 · 휴식 알림과 버튼을 누를 때 진동 (안드로이드)' : '버튼을 누를 때 진동 (안드로이드)', S.prefs.vibrate)}
-        ${toggleRow('prefs.wake', '화면 꺼짐 방지', '게임 중에는 화면이 자동으로 꺼지지 않아요', S.prefs.wake)}
-        ${toggleRow('prefs.money', '금액(원) 단위로 표시', '끄면 포인트(P)로 표시해요 · 칩 계산은 똑같아요', S.prefs.money, true)}
+        <h2 class="sec-title">${T('settings.alerts')}</h2>
+        ${t ? toggleRow('prefs.sound', T('settings.sound'), T('settings.soundSub'), S.prefs.sound) : ''}
+        ${toggleRow('prefs.vibrate', T('settings.vibrate'), T(t ? 'settings.vibrateSubT' : 'settings.vibrateSubC'), S.prefs.vibrate)}
+        ${toggleRow('prefs.wake', T('settings.wake'), T('settings.wakeSub'), S.prefs.wake)}
+        ${toggleRow('prefs.money', T('settings.money'), T('settings.moneySub'), S.prefs.money, true)}
         <div class="row wrap" style="margin-top:12px">
-          ${t ? `<button class="btn btn-sm" data-action="test-sound">${icon('sound')} 알림 테스트</button>` : ''}
-          <button class="btn btn-sm" data-action="fullscreen">${icon('full')} 전체 화면</button></div>
+          ${t ? `<button class="btn btn-sm" data-action="test-sound">${icon('sound')} ${T('settings.testSound')}</button>` : ''}
+          <button class="btn btn-sm" data-action="fullscreen">${icon('full')} ${T('common.fullscreen')}</button></div>
       </section>
       <section class="card">
-        <h2 class="sec-title">게임 관리</h2>
+        <h2 class="sec-title">${icon('globe')} ${T('lang.title')}</h2>
+        ${langChips()}
+      </section>
+      <section class="card">
+        <h2 class="sec-title">${T('settings.manage')}</h2>
         <div class="row wrap">
-          <button class="btn" data-action="results">${icon('trophy')} ${t ? '순위 보기' : W('정산 보기', '결과 보기')}</button>
-          <button class="btn btn-danger-ghost" data-action="new-game">새 게임 시작</button></div>
-        <p class="hint" style="margin-top:12px">모든 기록은 이 기기의 브라우저에 자동 저장돼요. 앱을 닫았다 열어도 이어서 진행할 수 있어요.</p>
+          <button class="btn" data-action="results">${icon('trophy')} ${t ? T('settings.standings') : Wt('settings.results')}</button>
+          <button class="btn btn-danger-ghost" data-action="new-game">${T('settings.newGame')}</button></div>
+        <p class="hint" style="margin-top:12px">${T('settings.autosave')}</p>
       </section>
       <section class="card app-info">
-        <h2 class="sec-title">앱 정보</h2>
-        <div class="info-row"><span>버전</span><b>${APP_VERSION}</b></div>
-        <div class="info-row"><span>만든 사람</span><b>${APP_AUTHOR}</b></div>
-        <div class="info-row"><span>개인정보</span><a class="info-link" href="${PRIVACY_URL}" target="_blank" rel="noopener">개인정보처리방침 ›</a></div>
-        <p class="hint" style="margin-top:12px">실제 돈을 거는 도박용 앱이 아니에요. 친선 게임의 블라인드 타이머 · 칩 계산 도구예요.</p>
+        <h2 class="sec-title">${T('settings.about')}</h2>
+        <div class="info-row"><span>${T('settings.version')}</span><b>${APP_VERSION}</b></div>
+        <div class="info-row"><span>${T('settings.author')}</span><b>${APP_AUTHOR}</b></div>
+        <div class="info-row"><span>${T('settings.privacy')}</span><a class="info-link" href="${PRIVACY_URL}${I18N.lang() === 'ko' ? '' : '#en'}" target="_blank" rel="noopener">${T('settings.privacyLink')} ›</a></div>
+        <p class="hint" style="margin-top:12px">${T('settings.disclaimer')}</p>
         <p class="copyright">© 2026 ${APP_AUTHOR}. All rights reserved.</p>
       </section>
     </div>`;
@@ -1688,28 +1753,28 @@
 
   // 타이머만 크게 보여주는 화면 (메뉴·버튼 없이)
   function renderFocus() {
-    const exit = `<button class="focus-exit" data-action="focus-off">${icon('x')} 나가기</button>`;
+    const exit = `<button class="focus-exit" data-action="focus-off">${icon('x')} ${T('focus.exit')}</button>`;
     if (!isT()) {
       const c = S.game.cash;
       return `<div class="focus">${exit}
-        <div class="f-level">CASH GAME</div>
+        <div class="f-level">${T('clock.cashGame')}</div>
         <div class="f-blinds">${fmt(c.sb)} / ${fmt(c.bb)}</div>${anteLine(currentBlinds().ante)}
-        <div class="f-next">경과 시간</div>
+        <div class="f-next">${T('stats.elapsed')}</div>
         <div class="f-time small" data-clock="elapsed"></div></div>`;
     }
     const c = S.clock, L = curLevel(), brk = !!L.brk, nx = nextBlindLevel(), bl = blindsAt(c.level);
     const alive = activePlayers(), chips = sum(alive, (p) => p.stack);
     return `<div class="focus ${brk ? 'is-break' : ''}">${exit}
-      ${!c.running ? '<div class="paused-badge">일시정지</div>' : ''}
-      <div class="f-level">${brk ? icon('coffee') + ' BREAK TIME' : 'LEVEL ' + levelNo(c.level)}</div>
+      ${!c.running ? `<div class="paused-badge">${T('clock.paused')}</div>` : ''}
+      <div class="f-level">${brk ? icon('coffee') + ' ' + T('clock.breakTime') : T('clock.levelN', { no: levelNo(c.level) })}</div>
       <div class="f-time time ${c.running ? '' : 'paused'}" data-clock="time" data-action="clock-toggle" role="button" tabindex="0" aria-label="${clockAria(c)}">${fmtTime(clockRemain())}</div>
       ${tapHint(c)}
       <div class="progress f-progress"><i data-clock="bar"></i></div>
-      <div class="f-blinds">${brk ? (nx ? '<small>휴식 후</small> ' + fmt(nx.sb) + ' / ' + fmt(nx.bb) : '휴식 중') : fmt(bl.sb) + ' / ' + fmt(bl.bb)}</div>
+      <div class="f-blinds">${brk ? (nx ? `<small>${T('focus.afterBreak')}</small> ` + fmt(nx.sb) + ' / ' + fmt(nx.bb) : T('clock.onBreak')) : fmt(bl.sb) + ' / ' + fmt(bl.bb)}</div>
       ${brk ? (nx ? anteLine(lvAnte(nx)) : '') : anteLine(lvAnte(bl))}
-      <div class="f-next">${!brk && nx ? `다음 <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b>${anteTag(lvAnte(nx))} · ` : ''}<span data-clock="nextbreak"></span></div>
-      ${S.players.length ? `<div class="f-stats"><span>남은 인원 <b>${alive.length}/${S.players.length}</b></span><span>평균 스택 <b>${fmt(alive.length ? chips / alive.length : 0)}</b></span><span>${W('총 상금', '총 바이인')} <b>${won(sum(S.players, (p) => p.invested))}</b></span></div>` : ''}
-      <button class="f-play" data-action="clock-toggle" aria-label="${c.running ? '일시정지' : '시작'}">${icon(c.running ? 'pause' : 'play')}</button>
+      <div class="f-next">${!brk && nx ? `${T('clock.next')} <b>${fmt(nx.sb)} / ${fmt(nx.bb)}</b>${anteTag(lvAnte(nx))} · ` : ''}<span data-clock="nextbreak"></span></div>
+      ${S.players.length ? `<div class="f-stats"><span>${T('stats.remaining')} <b>${alive.length}/${S.players.length}</b></span><span>${T('stats.avgStack')} <b>${fmt(alive.length ? chips / alive.length : 0)}</b></span><span>${Wt('stats.total')} <b>${won(sum(S.players, (p) => p.invested))}</b></span></div>` : ''}
+      <button class="f-play" data-action="clock-toggle" aria-label="${T(c.running ? 'clock.pause' : 'clock.start')}">${icon(c.running ? 'pause' : 'play')}</button>
     </div>`;
   }
 
@@ -1732,9 +1797,9 @@
   // 게임 시작: 플레이어 없이 시작하고, 플레이어는 정산 · 팟 계산 탭에서 추가해요.
   function startGame() {
     const g = S.game;
-    if (!(g.buyIn.won > 0 && g.buyIn.chips > 0)) return toast(`바이인 ${W('금액', '포인트')}와 칩을 확인하세요`, 'warn');
-    if (isT() && !g.levels.some((l) => !l.brk && l.sb > 0 && l.bb > 0)) return toast('블라인드 레벨을 1개 이상 만들어 주세요', 'warn');
-    if (!isT() && !(g.cash.sb > 0 && g.cash.bb >= g.cash.sb)) return toast('블라인드 금액을 확인하세요', 'warn');
+    if (!(g.buyIn.won > 0 && g.buyIn.chips > 0)) return toast(Wt('toast.checkBuyinChips'), 'warn');
+    if (isT() && !g.levels.some((l) => !l.brk && l.sb > 0 && l.bb > 0)) return toast(T('toast.needLevel'), 'warn');
+    if (!isT() && !(g.cash.sb > 0 && g.cash.bb >= g.cash.sb)) return toast(T('toast.checkBlinds'), 'warn');
     S.players = [];
     S.started = true;
     S.startedAt = Date.now();
@@ -1744,13 +1809,13 @@
     save();
     render();
     keepAwake();
-    toast(isT() ? '게임 시작! ▶ 버튼을 누르면 타이머가 시작돼요' : '게임 시작! 빈 자리를 눌러 플레이어를 앉히세요', 'ok');
+    toast(T(isT() ? 'toast.startedT' : 'toast.startedC'), 'ok');
   }
   function startHand() {
     const el = eligible();
-    if (el.length < 2) return toast('칩이 있는 플레이어가 2명 이상 필요해요', 'warn');
+    if (el.length < 2) return toast(T('toast.needTwo'), 'warn');
     const bl = currentBlinds();
-    if (!(bl.sb > 0 && bl.bb > 0)) return toast('블라인드 금액을 확인하세요', 'warn');
+    if (!(bl.sb > 0 && bl.bb > 0)) return toast(T('toast.checkBlinds'), 'warn');
     const d = buttonPlayer();
     const withAnte = bl.ante > 0 && anteOn();
     S.hand = E.newHand({
@@ -1779,7 +1844,7 @@
       E.act(S.hand, type, amount);
     } catch (e) {
       S.hand = JSON.parse(snap);
-      return toast(e.message, 'warn');
+      return toast(engineError(e), 'warn');
     }
     S.undo.push(snap);
     if (S.undo.length > 300) S.undo.shift();
@@ -1827,7 +1892,7 @@
   async function revertHand() {
     if (!S.lastHand || S.hand) return;
     closeModal();
-    if (!(await confirmBox({ title: '직전 핸드로 돌아갈까요?', body: '칩 분배 전 상태로 돌아가요. 그 뒤에 한 리바이·탈락 처리도 함께 취소돼요.', ok: '되돌리기' }))) return;
+    if (!(await confirmBox({ title: T('confirm.revertTitle'), body: T('confirm.revertBody'), ok: T('common.undo') }))) return;
     const lh = S.lastHand;
     if (!lh || S.hand) return;
     S.players = JSON.parse(lh.players);
@@ -1843,7 +1908,7 @@
     UI.shownDealt = 5;
     save();
     render();
-    toast('직전 핸드 결과 화면으로 돌아왔어요', 'ok');
+    toast(T('toast.reverted'), 'ok');
   }
   function eliminate(p) {
     p.status = 'out';
@@ -1851,7 +1916,7 @@
     p.stack = 0;
     S.outSeq++;
     p.outSeq = S.outSeq;
-    toast(`${p.name} 탈락 · ${activePlayers().length + 1}위`);
+    toast(T('toast.busted', { name: p.name, place: activePlayers().length + 1 }));
   }
   function addRebuy(p) {
     const r = S.game.rebuy;
@@ -1859,6 +1924,8 @@
     p.invested += r.won;
     p.rebuys++;
   }
+  const rebuyToast = (p) => T('toast.rebuy', { name: p.name, chips: chipsTxt(S.game.rebuy.chips, '+' + fmt(S.game.rebuy.chips)) });
+  const addonToast = (p) => T('toast.addon', { name: p.name, chips: chipsTxt(S.game.addon.chips, '+' + fmt(S.game.addon.chips)) });
   function addAddon(p) {
     const a = S.game.addon;
     p.stack += a.chips;
@@ -1886,7 +1953,7 @@
     S.finished = false;
     save();
     render();
-    toast(`${p.name} 리엔트리 · ${p.seat ? p.seat + '번 자리' : '자리 없음'}`, 'ok');
+    toast(`${T('toast.reentered', { name: p.name })} · ${seatTxt(p.seat)}`, 'ok');
   }
   function addTopUp(p, w) {
     p.stack += Math.round(w * chipRatio());
@@ -1918,14 +1985,14 @@
     UI.sheetId = p.id;
     const g = S.game;
     const actions = isT()
-      ? `<button class="btn btn-red" data-action="bust-out">탈락 (${activePlayers().length}위)</button>
-         <button class="btn btn-gold" data-action="bust-rebuy">리바이 ${won(g.rebuy.won)}</button>`
-      : `<button class="btn" data-action="bust-away">자리 비움</button>
-         <button class="btn btn-danger-ghost" data-action="bust-leave">퇴장</button>
-         <button class="btn btn-gold" data-action="bust-topup">추가 바이인</button>`;
+      ? `<button class="btn btn-red" data-action="bust-out">${T('bust.out', { place: activePlayers().length })}</button>
+         <button class="btn btn-gold" data-action="bust-rebuy">${T('rebuy.word')} ${won(g.rebuy.won)}</button>`
+      : `<button class="btn" data-action="bust-away">${T('player.away')}</button>
+         <button class="btn btn-danger-ghost" data-action="bust-leave">${T('bust.leave')}</button>
+         <button class="btn btn-gold" data-action="bust-topup">${T('player.topup')}</button>`;
     openModal(`<div class="m-head"><span class="avatar lg" style="--c:${p.color}">${esc(initial(p.name))}</span>
-      <div><div class="m-name">${esc(p.name)}</div><div class="m-sub">칩을 모두 잃었어요</div></div></div>
-      <p class="m-body">${isT() ? `리바이하면 ${fmt(g.rebuy.chips)}칩을 받고 계속 플레이해요.` : `추가 바이인을 하거나, 잠시 빠지거나, ${W('정산하고', '결과를 남기고')} 나갈 수 있어요.`}</p>
+      <div><div class="m-name">${esc(p.name)}</div><div class="m-sub">${T('bust.sub')}</div></div></div>
+      <p class="m-body">${isT() ? T('bust.bodyT', { chips: chipsTxt(g.rebuy.chips) }) : Wt('bust.bodyC')}</p>
       <div class="m-actions">${actions}</div>`, { locked: true });
   }
   function checkTournamentEnd() {
@@ -1945,29 +2012,29 @@
     if (t) {
       const list = standings(), pool = prizePool();
       const champ = S.finished ? list[0] : null;
-      const places = prizePlaces(), re = reentryCount();
-      const info = `${W('상금 풀', '총 포인트')} ${won(pool)} · 엔트리 ${entryCount()}${re ? ` (리엔트리 ${re})` : ''}`;
+      const places = prizePlaces();
+      const info = `${Wt('pay.pool')} ${won(pool)} · ${entrySummary()}`;
       head = champ
-        ? `<div class="trophy">${icon('trophy')}</div><h3 class="m-title" style="text-align:center">${esc(champ.name)} 우승!</h3>
-           <p class="m-body" style="text-align:center">${info} · ${S.handNo}핸드</p>`
-        : `<h3 class="m-title">현재 순위</h3><p class="m-body">${info} · 남은 사람은 칩 순서</p>`;
+        ? `<div class="trophy">${icon('trophy')}</div><h3 class="m-title" style="text-align:center">${T('result.champ', { name: esc(champ.name) })}</h3>
+           <p class="m-body" style="text-align:center">${info} · ${T('result.hands', { n: S.handNo })}</p>`
+        : `<h3 class="m-title">${T('result.standings')}</h3><p class="m-body">${info} · ${T('result.byChips')}</p>`;
       // 시상액: 순위가 확정된 사람(탈락자 · 우승자)만 표시
       rows = list.map((p, i) => {
         const pl = (p.status === 'out' || champ) && hasPrize(places[i]) ? places[i] : null;
         return `<div class="result-row has-prize ${i === 0 && champ ? 'first' : ''}"><span class="rk">${i + 1}</span>
-          <span class="rn">${esc(p.name)}<small>${p.status === 'out' ? '탈락' : fmt(p.stack) + '칩'}</small></span>
-          <span class="rv">${won(p.invested)}<small>엔트리 ${entryOf(p)}회</small></span>
-          <span class="rv prize ${pl ? '' : 'none'} ${pl && pl.amount == null ? 'text' : ''}">${pl ? esc(pl.label) : '–'}<small>시상</small></span></div>`;
+          <span class="rn">${esc(p.name)}<small>${p.status === 'out' ? T('player.busted') : chipsTxt(p.stack)}</small></span>
+          <span class="rv">${won(p.invested)}<small>${T('player.entries', { n: entryOf(p) })}</small></span>
+          <span class="rv prize ${pl ? '' : 'none'} ${pl && pl.amount == null ? 'text' : ''}">${pl ? esc(pl.label) : '–'}<small>${T('pay.badge')}</small></span></div>`;
       }).join('');
       canCopy = !!champ;
     } else {
-      head = `<h3 class="m-title">${W('정산', '결과')}</h3><p class="m-body">${cashNetNote()}.</p>`;
+      head = `<h3 class="m-title">${Wt('result.cashTitle')}</h3><p class="m-body">${cashNetNote()}.</p>`;
       rows = cashRows();
     }
     openModal(`${head}<div class="result-list">${rows}</div>
-      <div class="m-actions"><button class="btn" data-action="modal-close">닫기</button>
-      ${canCopy ? `<button class="btn" data-action="copy-result">${icon('copy')} 결과 복사</button>` : ''}
-      <button class="btn btn-gold" data-action="new-game">새 게임</button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.close')}</button>
+      ${canCopy ? `<button class="btn" data-action="copy-result">${icon('copy')} ${T('result.copy')}</button>` : ''}
+      <button class="btn btn-gold" data-action="new-game">${T('result.newGame')}</button></div>`);
   }
   function openPlayerSheet(id) {
     const p = player(id);
@@ -1979,90 +2046,90 @@
     // 리바이 · 애드온 1회 취소 (토너먼트, 횟수가 있을 때)
     const undoTiles = () => {
       if (!t) return;
-      if (p.rebuys > 0) tiles.push(tile('p-rebuy-undo', '리바이 1회 취소', `${p.rebuys}회 → ${p.rebuys - 1}회 · −${fmt(g.rebuy.chips)}칩`, '', locked));
-      if (p.addons > 0) tiles.push(tile('p-addon-undo', '애드온 1회 취소', `${p.addons}회 → ${p.addons - 1}회 · −${fmt(g.addon.chips)}칩`, '', locked));
+      if (p.rebuys > 0) tiles.push(tile('p-rebuy-undo', T('sheet.undoRebuy'), `${T('sheet.countChange', { from: p.rebuys, to: p.rebuys - 1 })} · ${chipsTxt(g.rebuy.chips, '−' + fmt(g.rebuy.chips))}`, '', locked));
+      if (p.addons > 0) tiles.push(tile('p-addon-undo', T('sheet.undoAddon'), `${T('sheet.countChange', { from: p.addons, to: p.addons - 1 })} · ${chipsTxt(g.addon.chips, '−' + fmt(g.addon.chips))}`, '', locked));
     };
     if (p.status !== 'out') {
       if (t) {
-        if (g.rebuy.on) tiles.push(tile('p-rebuy', '리바이', rebuyOpen() ? `+${fmt(g.rebuy.chips)}칩 · ${won(g.rebuy.won)}` : '리바이 기간이 끝났어요', 'gold', locked || !rebuyOpen()));
-        if (g.addon.on) tiles.push(tile('p-addon', '애드온', `+${fmt(g.addon.chips)}칩 · ${won(g.addon.won)}`, 'gold', locked));
+        if (g.rebuy.on) tiles.push(tile('p-rebuy', T('rebuy.word'), rebuyOpen() ? `${chipsTxt(g.rebuy.chips, '+' + fmt(g.rebuy.chips))} · ${won(g.rebuy.won)}` : T('toast.rebuyClosed'), 'gold', locked || !rebuyOpen()));
+        if (g.addon.on) tiles.push(tile('p-addon', T('addon.word'), `${chipsTxt(g.addon.chips, '+' + fmt(g.addon.chips))} · ${won(g.addon.won)}`, 'gold', locked));
         undoTiles();
-      } else tiles.push(tile('p-topup', '추가 바이인', '금액을 정해서 칩 추가', 'gold', locked));
-      tiles.push(tile('p-chips', '칩 수정', '잘못된 칩 개수 바로잡기', '', locked));
-      tiles.push(tile('p-seat', '자리 이동', p.seat ? p.seat + '번 자리' : '자리 없음', '', locked));
-      tiles.push(tile('p-rename', '이름 변경', esc(p.name)));
-      if (!t) tiles.push(tile('p-away', p.status === 'away' ? '자리 복귀' : '자리 비움', p.status === 'away' ? '다음 핸드부터 참여' : '핸드에서 잠시 빠지기', '', locked));
-      tiles.push(t ? tile('p-out', '탈락 처리', '순위를 기록하고 자리에서 빼기', 'danger', locked) : tile('p-leave', W('정산 후 퇴장', '결과 기록 후 퇴장'), `남은 칩 ≈ ${won(Math.round(p.stack / chipRatio()))}`, 'danger', locked));
+      } else tiles.push(tile('p-topup', T('player.topup'), T('sheet.topupSub'), 'gold', locked));
+      tiles.push(tile('p-chips', T('sheet.editChips'), T('sheet.editChipsSub'), '', locked));
+      tiles.push(tile('p-seat', T('sheet.moveSeat'), seatTxt(p.seat), '', locked));
+      tiles.push(tile('p-rename', T('sheet.rename'), esc(p.name)));
+      if (!t) tiles.push(tile('p-away', T(p.status === 'away' ? 'sheet.back' : 'player.away'), T(p.status === 'away' ? 'sheet.backSub' : 'sheet.awaySub'), '', locked));
+      tiles.push(t ? tile('p-out', T('sheet.bust'), T('sheet.bustSub'), 'danger', locked) : tile('p-leave', Wt('sheet.leave'), T('sheet.leaveSub', { v: won(Math.round(p.stack / chipRatio())) }), 'danger', locked));
     } else {
-      if (t && g.rebuy.on && rebuyOpen()) tiles.push(tile('p-reenter', '리엔트리', `+${fmt(g.buyIn.chips)}칩 · ${won(g.buyIn.won)}`, 'gold'));
-      tiles.push(tile('p-restore', t ? '탈락 취소' : '다시 참가', t ? '잘못 처리한 탈락 되돌리기' : '새로 바이인하고 앉기'));
+      if (t && g.rebuy.on && rebuyOpen()) tiles.push(tile('p-reenter', T('reentry.word'), `${chipsTxt(g.buyIn.chips, '+' + fmt(g.buyIn.chips))} · ${won(g.buyIn.won)}`, 'gold'));
+      tiles.push(tile('p-restore', T(t ? 'sheet.unbust' : 'sheet.rejoin'), T(t ? 'sheet.unbustSub' : 'sheet.rejoinSub')));
       undoTiles();
-      tiles.push(tile('p-rename', '이름 변경', esc(p.name)));
+      tiles.push(tile('p-rename', T('sheet.rename'), esc(p.name)));
     }
-    if (!locked) tiles.push(tile('p-delete', '목록에서 삭제', '잘못 추가한 경우', 'danger'));
-    const where = p.status === 'out' ? (t ? `${standings().indexOf(p) + 1}위 · 탈락` : '퇴장') : p.seat ? `${p.seat}번 자리${p.status === 'away' ? ' · 자리 비움' : ''}` : '자리 없음';
+    if (!locked) tiles.push(tile('p-delete', T('sheet.delete'), T('sheet.deleteSub'), 'danger'));
+    const where = p.status === 'out' ? (t ? `${T('rank.n', { place: standings().indexOf(p) + 1 })} · ${T('player.busted')}` : T('player.left')) : p.seat ? `${seatTxt(p.seat)}${p.status === 'away' ? ' · ' + T('player.away') : ''}` : seatTxt(null);
     const sub = t ? `${where}<br>${countText(p)}` : where;
-    const stackSub = t ? `${won(p.invested)} 투자` : `${signed(cashNet(p))}${unit()}`;
+    const stackSub = t ? T('sheet.invested', { v: won(p.invested) }) : swon(cashNet(p));
     openModal(`<div class="m-head"><span class="avatar lg" style="--c:${p.color}">${esc(initial(p.name))}</span>
         <div><div class="m-name">${esc(p.name)}</div><div class="m-sub">${sub}</div></div>
         <div class="m-stack"><b>${fmt(p.stack)}</b><small>${stackSub}</small></div></div>
-      ${locked ? '<p class="hint" style="margin-bottom:12px">핸드 진행 중이라 칩 관련 기능은 핸드가 끝난 뒤 쓸 수 있어요.</p>' : ''}
+      ${locked ? `<p class="hint" style="margin-bottom:12px">${T('sheet.lockedNote')}</p>` : ''}
       <div class="m-grid">${tiles.join('')}</div>
-      <div class="m-actions"><button class="btn" data-action="modal-close">닫기</button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.close')}</button></div>`);
   }
   function openSeatPicker(id) {
     const p = player(id);
     const btns = [];
     for (let n = 1; n <= MAX_SEATS; n++) {
       const o = seated().find((q) => q.seat === n);
-      btns.push(`<button class="${p.seat === n ? 'cur' : ''} ${o && o !== p ? 'taken' : ''}" data-action="seat-pick" data-n="${n}">${n}<span>${o ? esc(o.name) : '빈 자리'}</span></button>`);
+      btns.push(`<button class="${p.seat === n ? 'cur' : ''} ${o && o !== p ? 'taken' : ''}" data-action="seat-pick" data-n="${n}">${n}<span>${o ? esc(o.name) : T('seat.empty')}</span></button>`);
     }
-    openModal(`<h3 class="m-title">자리 이동</h3><p class="m-body">${esc(p.name)} — 다른 사람 자리를 누르면 서로 바꿔요</p>
+    openModal(`<h3 class="m-title">${T('sheet.moveSeat')}</h3><p class="m-body">${T('seat.pickBody', { name: esc(p.name) })}</p>
       <div class="seat-pick" style="margin-top:14px">${btns.join('')}</div>
-      <div class="m-actions"><button class="btn" data-action="modal-close">닫기</button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.close')}</button></div>`);
   }
   // 새 플레이어 바이인 입력 (토너먼트: 바이인 1회 안내 / 캐시: 금액 입력) — 추가 · 앉히기 모달 공통
   function npBuyInFields() {
     const g = S.game;
     return isT()
-      ? `<p class="hint">바이인 <b>${won(g.buyIn.won)}</b> → <b>${fmt(g.buyIn.chips)}칩</b>${S.handNo > 0 ? ' (레이트 등록)' : ''}</p>`
-      : `<div class="field"><label>바이인 ${W('금액', '포인트')} (${unit()})</label><input class="input" id="np-won" type="number" inputmode="numeric" value="${g.buyIn.won}">
+      ? `<p class="hint">${T('player.buyin', { v: `<b>${won(g.buyIn.won)}</b>` })} → <b>${chipsTxt(g.buyIn.chips)}</b>${S.handNo > 0 ? ` (${T('np.late')})` : ''}</p>`
+      : `<div class="field"><label>${Wt('buyin.amount', { unit: unit() })}</label><input class="input" id="np-won" type="number" inputmode="numeric" value="${g.buyIn.won}">
          <div class="chips-row">${[10000, 20000, 30000, 50000].map((v) => `<button class="chip-opt" data-action="np-won" data-v="${v}">${fmtMan(v)}</button>`).join('')}</div>
-         <p class="hint" id="np-chips">→ ${fmt(g.buyIn.won * chipRatio())}칩</p></div>`;
+         <p class="hint" id="np-chips">→ ${chipsTxt(g.buyIn.won * chipRatio())}</p></div>`;
   }
   function openAddPlayer() {
     const free = freeSeats();
     // 자리가 다 차도 자리 없이 추가할 수 있어요 (10명 넘게 정산 가능)
     UI.npSeat = bestFreeSeat();
-    const seatOpts = free.map((n) => `<button class="chip-opt ${n === UI.npSeat ? 'on' : ''}" data-action="np-seat" data-n="${n}">${n}번</button>`).join('')
-      + `<button class="chip-opt ${UI.npSeat == null ? 'on' : ''}" data-action="np-seat" data-n="0">자리 없이</button>`;
-    openModal(`<h3 class="m-title">플레이어 추가</h3>
+    const seatOpts = free.map((n) => `<button class="chip-opt ${n === UI.npSeat ? 'on' : ''}" data-action="np-seat" data-n="${n}">${T('np.seatN', { s: n })}</button>`).join('')
+      + `<button class="chip-opt ${UI.npSeat == null ? 'on' : ''}" data-action="np-seat" data-n="0">${T('np.noSeat')}</button>`;
+    openModal(`<h3 class="m-title">${T('np.title')}</h3>
       <div class="stack-v" style="margin-top:14px">
-        <div class="field"><label>이름</label><input class="input" id="np-name" maxlength="10" placeholder="이름" autofocus></div>
-        <div class="field"><label>자리</label><div class="chips-row" style="margin-top:0">${seatOpts}</div>
-          ${free.length ? '' : '<p class="hint" style="margin-top:6px">10자리가 모두 찼어요. 자리 없이 추가되고, 자리가 나면 팟 계산 탭에서 앉힐 수 있어요.</p>'}</div>
+        <div class="field"><label>${T('np.name')}</label><input class="input" id="np-name" maxlength="10" placeholder="${esc(T('np.name'))}" autofocus></div>
+        <div class="field"><label>${T('np.seat')}</label><div class="chips-row" style="margin-top:0">${seatOpts}</div>
+          ${free.length ? '' : `<p class="hint" style="margin-top:6px">${T('np.full')}</p>`}</div>
         ${npBuyInFields()}
       </div>
-      <div class="m-actions"><button class="btn" data-action="modal-close">취소</button><button class="btn btn-gold" data-action="np-save">추가</button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.cancel')}</button><button class="btn btn-gold" data-action="np-save">${T('common.add')}</button></div>`);
   }
   // 팟 계산 화면에서 빈 자리를 눌렀을 때: 자리 없는 사람을 앉히거나 새 플레이어를 만들어 앉힌다
   function openSeatAdd(n) {
     UI.npSeat = n;
     const waiting = S.players.filter((p) => !p.seat && p.status !== 'out');
-    const list = waiting.length ? `<div class="field"><span class="field-label">자리 없는 플레이어</span>
+    const list = waiting.length ? `<div class="field"><span class="field-label">${T('np.waitingLabel')}</span>
         <div class="sit-list">${waiting.map((p) => `<button class="pchip" data-action="seat-sit" data-id="${p.id}"><span class="avatar" style="--c:${p.color}">${esc(initial(p.name))}</span>${esc(p.name)}</button>`).join('')}</div></div>
-        <div class="or-line"><span>또는 새 플레이어</span></div>` : '';
-    openModal(`<h3 class="m-title">${n}번 자리에 앉히기</h3>
+        <div class="or-line"><span>${T('np.orNew')}</span></div>` : '';
+    openModal(`<h3 class="m-title">${T('seat.sitAria', { s: n })}</h3>
       <div class="stack-v" style="margin-top:14px">
         ${list}
-        <div class="field"><label>이름</label><input class="input" id="np-name" maxlength="10" placeholder="새 플레이어 이름" ${waiting.length ? '' : 'autofocus'}></div>
+        <div class="field"><label>${T('np.name')}</label><input class="input" id="np-name" maxlength="10" placeholder="${esc(T('np.newNamePh'))}" ${waiting.length ? '' : 'autofocus'}></div>
         ${npBuyInFields()}
       </div>
-      <div class="m-actions"><button class="btn" data-action="modal-close">취소</button><button class="btn btn-gold" data-action="np-save">앉히기</button></div>`);
+      <div class="m-actions"><button class="btn" data-action="modal-close">${T('common.cancel')}</button><button class="btn btn-gold" data-action="np-save">${T('np.sit')}</button></div>`);
   }
   async function editLevelsMinutes() {
     const firstLv = levels().find((l) => !l.brk);
-    const v = await promptNumber({ title: '레벨 시간 직접 입력', body: '모든 블라인드 레벨의 시간을 바꿔요 (휴식 제외)', value: firstLv ? firstLv.min : 15, min: 1, quick: [['10분', 10], ['12분', 12], ['15분', 15], ['20분', 20]], preview: (m) => (m > 0 ? `레벨당 ${m}분` : '') });
+    const v = await promptNumber({ title: T('prompt.levelMinTitle'), body: T('prompt.levelMinBody'), value: firstLv ? firstLv.min : 15, min: 1, quick: [10, 12, 15, 20].map((m) => [mins(m), m]), preview: (m) => (m > 0 ? T('stats.perLevel', { v: mins(m) }) : '') });
     if (!v) return;
     setTimes('levelMin', v);
   }
@@ -2123,7 +2190,7 @@
     'start-game': () => startGame(),
     async 'start-bb'(d) {
       const v = +d.v;
-      if (S.started && !(await confirmBox({ title: '시작 블라인드를 바꿀까요?', body: '블라인드 구조가 새로 만들어져요. 현재 레벨 번호는 유지돼요.' }))) return;
+      if (S.started && !(await confirmBox({ title: T('confirm.startBBTitle'), body: T('confirm.startBBBody') }))) return;
       S.game.startBB = v;
       S.game.templateName = '';
       if (S.game.preset === 'custom') S.game.preset = 'standard';
@@ -2133,7 +2200,8 @@
       render();
     },
     async preset(d) {
-      if (S.started && !(await confirmBox({ title: `${PRESETS[d.k].label} 구조로 바꿀까요?`, body: '지금 블라인드 구조가 새 프리셋으로 바뀌어요. 현재 레벨 번호는 유지돼요.' }))) return;
+      if (!PRESETS[d.k]) return;
+      if (S.started && !(await confirmBox({ title: T('confirm.presetTitle', { name: presetLabel(d.k) }), body: T('confirm.presetBody') }))) return;
       S.game.preset = d.k;
       S.game.templateName = '';
       S.game.levelMin = 0; // 프리셋 레벨 시간 사용 (휴식 시간은 유지)
@@ -2156,7 +2224,7 @@
       const g = S.game, v = d.v === 'bb' || d.v === 'all' ? d.v : 'none';
       if (v === (anteOn() ? g.anteMode : 'none')) return;
       if (isT()) {
-        if (S.started && !(await confirmBox({ title: '앤티 방식을 바꿀까요?', body: '블라인드 구조의 앤티 금액이 새로 계산돼요. 다음 핸드부터 적용돼요.' }))) return;
+        if (S.started && !(await confirmBox({ title: T('confirm.anteModeTitle'), body: T('confirm.anteBody') }))) return;
         g.anteMode = v;
         applyAntes(levels());
       } else {
@@ -2171,7 +2239,7 @@
     async 'ante-start'(d) {
       const v = Math.max(1, +d.v || 1);
       if (v === (S.game.anteStart || 1)) return;
-      if (S.started && !(await confirmBox({ title: `앤티를 ${v}레벨부터 받을까요?`, body: '블라인드 구조의 앤티 금액이 새로 계산돼요. 다음 핸드부터 적용돼요.' }))) return;
+      if (S.started && !(await confirmBox({ title: T('confirm.anteStartTitle', { n: v }), body: T('confirm.anteBody') }))) return;
       S.game.anteStart = v;
       applyAntes(levels());
       save();
@@ -2192,7 +2260,7 @@
     'lv-add-break'() { levels().push({ brk: true, min: S.game.breakMin > 0 ? S.game.breakMin : 10 }); S.game.preset = 'custom'; save(); render(); },
     'lv-del'(d) {
       const L = levels(), i = +d.i;
-      if (L.filter((l) => !l.brk).length <= 1 && !L[i].brk) return toast('블라인드 레벨은 1개 이상 있어야 해요', 'warn');
+      if (L.filter((l) => !l.brk).length <= 1 && !L[i].brk) return toast(T('toast.keepOneLevel'), 'warn');
       L.splice(i, 1);
       if (S.started) {
         if (S.clock.level > i) S.clock.level--;
@@ -2217,7 +2285,7 @@
         c.running = false;
       } else {
         if (c.remain <= 0) {
-          if (c.level >= levels().length - 1) return toast('마지막 레벨이에요. 설정에서 레벨을 추가하세요', 'warn');
+          if (c.level >= levels().length - 1) return toast(T('toast.lastLevel'), 'warn');
           gotoLevel(c.level + 1);
         }
         c.endsAt = Date.now() + c.remain;
@@ -2235,14 +2303,14 @@
       save();
       render();
       const L = curLevel();
-      toast(L.brk ? '휴식 시간' : `LEVEL ${levelNo(S.clock.level)} · ${fmt(L.sb)} / ${fmt(L.bb)}${anteLabel(lvAnte(L)) ? ' · ' + anteLabel(lvAnte(L)) : ''}`);
+      toast(L.brk ? T('clock.breakTimeLong') : `${T('clock.levelN', { no: levelNo(S.clock.level) })} · ${blindsTxt(L)}`);
     },
     'clock-add'(d) { setRemain(clamp(clockRemain() + +d.ms, 0, 6 * 3600000)); save(); updateClock(); },
     async 'clock-goto'(d) {
       const i = +d.i;
       if (i === S.clock.level) return;
       const L = levels()[i];
-      if (!(await confirmBox({ title: `${L.brk ? '휴식' : 'LEVEL ' + levelNo(i)}로 이동할까요?`, body: L.brk ? '' : `블라인드 ${fmt(L.sb)} / ${fmt(L.bb)}${anteLabel(lvAnte(L)) ? ' · ' + anteLabel(lvAnte(L)) : ''} · 시간은 처음부터 시작해요` }))) return;
+      if (!(await confirmBox({ title: T(L.brk ? 'confirm.gotoBreak' : 'confirm.gotoLevel', { no: levelNo(i) }), body: L.brk ? '' : T('confirm.gotoBody', { blinds: blindsTxt(L) }) }))) return;
       gotoLevel(i);
       save();
       render();
@@ -2250,9 +2318,9 @@
     'test-sound'() {
       // 세 가지 알림음을 차례로 들려준다
       audio();
-      SND.level(); vibrate([300, 120, 300]); toast('① 블라인드 업');
-      setTimeout(() => { SND.brk(); toast('② 휴식 시작'); }, 3000);
-      setTimeout(() => { SND.resume(); toast('③ 휴식 끝'); }, 6500);
+      SND.level(); vibrate([300, 120, 300]); toast('① ' + T('sound.level'));
+      setTimeout(() => { SND.brk(); toast('② ' + T('sound.break')); }, 3000);
+      setTimeout(() => { SND.resume(); toast('③ ' + T('sound.resume')); }, 6500);
     },
 
     // 테이블
@@ -2263,7 +2331,7 @@
       S.button = el[Math.floor(Math.random() * el.length)].seat;
       save();
       render();
-      toast(`딜러 버튼: ${buttonPlayer().name}`);
+      toast(T('toast.dealer', { name: buttonPlayer().name }));
     },
     'seat-tap'(d) {
       const h = S.hand, p = player(d.id);
@@ -2309,7 +2377,7 @@
       render();
     },
     async 'hand-cancel'() {
-      if (!(await confirmBox({ title: '이번 핸드를 취소할까요?', body: '모든 칩이 핸드 시작 전으로 돌아가요.', ok: '핸드 취소', danger: true }))) return;
+      if (!(await confirmBox({ title: T('confirm.cancelHandTitle'), body: T('confirm.cancelHandBody'), ok: T('act.cancelHand'), danger: true }))) return;
       S.hand = null;
       S.undo = [];
       save();
@@ -2320,7 +2388,7 @@
     'sd-confirm'() {
       tap();
       const snap = JSON.stringify(S.hand);
-      try { E.settle(S.hand, S.hand.sel); } catch (e) { S.hand = JSON.parse(snap); return toast(e.message, 'warn'); }
+      try { E.settle(S.hand, S.hand.sel); } catch (e) { S.hand = JSON.parse(snap); return toast(engineError(e), 'warn'); }
       S.undo.push(snap);
       save();
       render();
@@ -2330,14 +2398,14 @@
 
     // 탈락 / 칩 소진
     'bust-out'() { const p = player(UI.sheetId); eliminate(p); closeModal(); save(); render(); nextBust(); },
-    'bust-rebuy'() { const p = player(UI.sheetId); addRebuy(p); closeModal(); save(); render(); toast(`${p.name} 리바이 +${fmt(S.game.rebuy.chips)}칩`, 'ok'); nextBust(); },
+    'bust-rebuy'() { const p = player(UI.sheetId); addRebuy(p); closeModal(); save(); render(); toast(rebuyToast(p), 'ok'); nextBust(); },
     'bust-away'() { const p = player(UI.sheetId); p.status = 'away'; closeModal(); save(); render(); nextBust(); },
-    'bust-leave'() { const p = player(UI.sheetId); cashLeave(p); closeModal(); save(); render(); toast(`${p.name} 퇴장 · ${signed(cashNet(p))}${unit()}`); nextBust(); },
+    'bust-leave'() { const p = player(UI.sheetId); cashLeave(p); closeModal(); save(); render(); toast(T('toast.left', { name: p.name, v: swon(cashNet(p)) })); nextBust(); },
     async 'bust-topup'() {
       const p = player(UI.sheetId);
       closeModal();
       const w = await askTopUp(p);
-      if (w) { addTopUp(p, w); save(); render(); toast(`${p.name} 추가 바이인 ${won(w)}`, 'ok'); nextBust(); }
+      if (w) { addTopUp(p, w); save(); render(); toast(T('toast.topup', { name: p.name, v: won(w) }), 'ok'); nextBust(); }
       else showBustModal(p);
     },
 
@@ -2348,11 +2416,11 @@
     'np-won'(d) { const inp = $('#np-won'); inp.value = d.v; updateNpChips(); },
     'np-save'() {
       const name = $('#np-name').value.trim();
-      if (!name) return toast('이름을 입력하세요', 'warn');
+      if (!name) return toast(T('toast.needName'), 'warn');
       let w;
       if (!isT()) {
         w = Math.round(Number($('#np-won').value));
-        if (!(w > 0)) return toast(`바이인 ${W('금액', '포인트')}를 확인하세요`, 'warn');
+        if (!(w > 0)) return toast(Wt('toast.checkBuyin'), 'warn');
       }
       // 고른 자리가 그새 찼으면 자리 없이 추가 (seat null 허용)
       const seat = UI.npSeat && !seated().some((q) => q.seat === UI.npSeat) ? UI.npSeat : null;
@@ -2361,12 +2429,12 @@
       closeModal();
       save();
       render();
-      toast(`${name} 추가 · ${seat ? seat + '번 자리' : '자리 없음'}`, 'ok');
+      toast(`${T('toast.added', { name })} · ${seatTxt(seat)}`, 'ok');
     },
     // 팟 계산: 빈 자리 누르기 (핸드 전에만)
     'seat-add'(d) {
       const n = +d.n;
-      if (S.hand) return toast('핸드가 끝난 뒤에 자리에 앉힐 수 있어요', 'warn');
+      if (S.hand) return toast(T('toast.afterHandSeat'), 'warn');
       if (!(n >= 1 && n <= MAX_SEATS) || seated().some((q) => q.seat === n)) return render();
       tap();
       openSeatAdd(n);
@@ -2374,35 +2442,35 @@
     'seat-sit'(d) {
       const p = player(d.id), n = UI.npSeat;
       if (!p || p.seat || p.status === 'out' || !n) return closeModal();
-      if (S.hand) return toast('핸드가 끝난 뒤에 자리에 앉힐 수 있어요', 'warn');
-      if (seated().some((q) => q.seat === n)) { closeModal(); render(); return toast('이미 다른 사람이 앉은 자리예요', 'warn'); }
+      if (S.hand) return toast(T('toast.afterHandSeat'), 'warn');
+      if (seated().some((q) => q.seat === n)) { closeModal(); render(); return toast(T('toast.seatTaken'), 'warn'); }
       p.seat = n;
       closeModal();
       save();
       render();
-      toast(`${p.name} · ${n}번 자리`, 'ok');
+      toast(`${p.name} · ${seatTxt(n)}`, 'ok');
     },
     async 'seat-shuffle'() {
-      if (S.hand) return toast('핸드가 끝난 뒤에 자리를 섞을 수 있어요', 'warn');
+      if (S.hand) return toast(T('toast.afterHandShuffle'), 'warn');
       const list = seated();
       if (list.length < 2) return;
-      if (!(await confirmBox({ title: '자리를 랜덤으로 섞을까요?', body: '앉아 있는 사람들을 테이블에 고르게 퍼지도록 무작위로 다시 앉혀요.' }))) return;
+      if (!(await confirmBox({ title: T('confirm.shuffleTitle'), body: T('confirm.shuffleBody') }))) return;
       if (S.hand) return;
       const seats = shuffle(spreadSeats(list.length));
       list.forEach((p, i) => { p.seat = seats[i]; });
       S.button = seats[Math.floor(Math.random() * seats.length)];
       save();
       render();
-      toast('자리를 섞었어요', 'ok');
+      toast(T('toast.shuffled'), 'ok');
     },
-    'p-rebuy'() { const p = player(UI.sheetId); addRebuy(p); closeModal(); save(); render(); toast(`${p.name} 리바이 +${fmt(S.game.rebuy.chips)}칩`, 'ok'); },
+    'p-rebuy'() { const p = player(UI.sheetId); addRebuy(p); closeModal(); save(); render(); toast(rebuyToast(p), 'ok'); },
     'p-addon'() {
       const p = player(UI.sheetId);
       addAddon(p);
       closeModal();
       save();
       render();
-      toast(`${p.name} 애드온 +${fmt(S.game.addon.chips)}칩`, 'ok');
+      toast(addonToast(p), 'ok');
     },
     'p-rebuy-undo'() { sheetUndo('rebuy'); },
     'p-addon-undo'() { sheetUndo('addon'); },
@@ -2414,12 +2482,12 @@
       addTopUp(p, w);
       save();
       render();
-      toast(`${p.name} 추가 바이인 ${won(w)}`, 'ok');
+      toast(T('toast.topup', { name: p.name, v: won(w) }), 'ok');
     },
     async 'p-chips'() {
       const p = player(UI.sheetId);
       closeModal();
-      const v = await promptNumber({ title: `${p.name} 칩 수정`, body: '지금 갖고 있는 칩 개수를 입력하세요', value: p.stack, preview: (x) => (Number.isFinite(x) ? `${signed(x - p.stack)}칩` : '') });
+      const v = await promptNumber({ title: T('prompt.chipsTitle', { name: esc(p.name) }), body: T('prompt.chipsBody'), value: p.stack, preview: (x) => (Number.isFinite(x) ? chipsTxt(x - p.stack, signed(x - p.stack)) : '') });
       if (v == null) return;
       p.stack = v;
       save();
@@ -2430,8 +2498,8 @@
       const p = player(UI.sheetId), n = +d.n;
       const o = seated().find((q) => q.seat === n);
       if (o && o !== p) {
-        if (!p.seat) return toast('자리가 없는 사람과는 바꿀 수 없어요', 'warn');
-        if (inHand(o.id)) return toast('핸드 중인 사람과는 바꿀 수 없어요', 'warn');
+        if (!p.seat) return toast(T('toast.noSwapNoSeat'), 'warn');
+        if (inHand(o.id)) return toast(T('toast.noSwapInHand'), 'warn');
         o.seat = p.seat;
       }
       p.seat = n;
@@ -2442,7 +2510,7 @@
     async 'p-rename'() {
       const p = player(UI.sheetId);
       closeModal();
-      const v = await promptText({ title: '이름 변경', value: p.name });
+      const v = await promptText({ title: T('sheet.rename'), value: p.name });
       if (!v) return;
       p.name = v;
       save();
@@ -2452,7 +2520,7 @@
     async 'p-out'() {
       const p = player(UI.sheetId);
       closeModal();
-      if (!(await confirmBox({ title: `${p.name} 탈락 처리할까요?`, body: `${activePlayers().length}위로 기록되고 자리에서 빠져요. 남은 칩 ${fmt(p.stack)}개는 사라져요.`, ok: '탈락', danger: true }))) return;
+      if (!(await confirmBox({ title: T('confirm.bustTitle', { name: esc(p.name) }), body: T('confirm.bustBody', { place: activePlayers().length, chips: chipsTxt(p.stack) }), ok: T('player.bust'), danger: true }))) return;
       eliminate(p);
       save();
       render();
@@ -2462,7 +2530,7 @@
       const p = player(UI.sheetId);
       closeModal();
       const value = Math.round(p.stack / chipRatio());
-      if (!(await confirmBox({ title: `${p.name} ${W('정산 후 퇴장', '결과 기록 후 퇴장')}`, body: `남은 칩 ${fmt(p.stack)}개 = <b>${won(value)}</b><br>총 바이인 ${won(p.invested)} → ${W('손익', '득실')} <b>${signed(Math.round((p.cashout || 0) + value - p.invested))}${unit()}</b>`, ok: '퇴장' }))) return;
+      if (!(await confirmBox({ title: `${esc(p.name)} · ${Wt('sheet.leave')}`, body: T('confirm.leaveBody', { chips: chipsTxt(p.stack), v: `<b>${won(value)}</b>`, total: won(p.invested), netLabel: Wt('cash.net'), net: `<b>${swon(Math.round((p.cashout || 0) + value - p.invested))}</b>` }), ok: T('bust.leave') }))) return;
       cashLeave(p);
       save();
       render();
@@ -2478,7 +2546,7 @@
       const p = player(UI.sheetId);
       closeModal();
       if (isT()) {
-        const v = await promptNumber({ title: `${p.name} 탈락 취소`, body: '되돌릴 칩 개수를 입력하세요', value: S.game.buyIn.chips, min: 1 });
+        const v = await promptNumber({ title: `${esc(p.name)} · ${T('sheet.unbust')}`, body: T('prompt.unbustBody'), value: S.game.buyIn.chips, min: 1 });
         if (!v) return;
         p.stack = v;
       } else {
@@ -2492,12 +2560,12 @@
       S.finished = false;
       save();
       render();
-      toast(`${p.name} · ${p.seat ? p.seat + '번 자리로' : '자리 없이'} 복귀`, 'ok');
+      toast(`${T('toast.restored', { name: p.name })} · ${seatTxt(p.seat)}`, 'ok');
     },
     async 'p-delete'() {
       const p = player(UI.sheetId);
       closeModal();
-      if (!(await confirmBox({ title: `${p.name}을(를) 삭제할까요?`, body: '바이인 · 리바이 기록도 함께 사라지고 되돌릴 수 없어요.', ok: '삭제', danger: true }))) return;
+      if (!(await confirmBox({ title: T('confirm.deleteTitle', { name: esc(p.name) }), body: T('confirm.deleteBody'), ok: T('common.delete'), danger: true }))) return;
       S.players = S.players.filter((x) => x !== p);
       save();
       render();
@@ -2507,30 +2575,30 @@
     's-rebuy'(d) {
       const p = player(d.id);
       if (!p || p.status === 'out') return render();
-      if (inHand(p.id)) return toast('핸드가 끝난 뒤에 리바이할 수 있어요', 'warn');
-      if (!S.game.rebuy.on || !rebuyOpen()) { render(); return toast('리바이 기간이 끝났어요', 'warn'); }
+      if (inHand(p.id)) return toast(T('toast.afterHandRebuy'), 'warn');
+      if (!S.game.rebuy.on || !rebuyOpen()) { render(); return toast(T('toast.rebuyClosed'), 'warn'); }
       tap();
       addRebuy(p);
       save();
       render();
-      toast(`${p.name} 리바이 +${fmt(S.game.rebuy.chips)}칩`, 'ok');
+      toast(rebuyToast(p), 'ok');
     },
     's-addon'(d) {
       const p = player(d.id);
       if (!p || p.status === 'out') return render();
-      if (inHand(p.id)) return toast('핸드가 끝난 뒤에 애드온할 수 있어요', 'warn');
+      if (inHand(p.id)) return toast(T('toast.afterHandAddon'), 'warn');
       if (!S.game.addon.on) return render();
       tap();
       addAddon(p);
       save();
       render();
-      toast(`${p.name} 애드온 +${fmt(S.game.addon.chips)}칩`, 'ok');
+      toast(addonToast(p), 'ok');
     },
     's-out'(d) {
       const p = player(d.id);
       if (!p || p.status === 'out') return render();
-      if (inHand(p.id)) return toast('핸드가 끝난 뒤에 탈락 처리할 수 있어요', 'warn');
-      if (activePlayers().length <= 1) return toast('마지막 남은 사람은 탈락 처리할 수 없어요', 'warn');
+      if (inHand(p.id)) return toast(T('toast.afterHandBust'), 'warn');
+      if (activePlayers().length <= 1) return toast(T('toast.lastPlayer'), 'warn');
       tap();
       eliminate(p);   // 토스트 "OO 탈락 · N위"
       save();
@@ -2540,7 +2608,7 @@
     's-reenter'(d) {
       const p = player(d.id);
       if (!p || p.status !== 'out') return render();
-      if (!S.game.rebuy.on || !rebuyOpen()) { render(); return toast('리엔트리 기간이 끝났어요', 'warn'); }
+      if (!S.game.rebuy.on || !rebuyOpen()) { render(); return toast(T('toast.reentryClosed'), 'warn'); }
       tap();
       reenter(p);
     },
@@ -2552,7 +2620,7 @@
     },
     'pay-mode'(d) {
       const mode = d.v;
-      if (!PAY_MODES.some(([k]) => k === mode)) return;
+      if (PAY_MODES.indexOf(mode) < 0) return;
       if (!UI.payEdit) UI.payEdit = { mode, d: {} };
       UI.payEdit.mode = mode;
       if (!UI.payEdit.d[mode]) UI.payEdit.d[mode] = payDraftInit(mode);
@@ -2577,8 +2645,7 @@
       const d = payDraft();
       if (!d) return;
       const mode = UI.payEdit.mode, st = payDraftState(mode, d);
-      // 비율 · 금액 · 상품 모두 받침이 있어서 '을'
-      if (!st.ok) return toast(mode === 'pct' && d.every((x) => x > 0) ? '비율 합계가 100%가 되어야 해요' : `모든 순위에 ${PAY_WORD[mode]}을 입력하세요`, 'warn');
+      if (!st.ok) return toast(mode === 'pct' && d.every((x) => x > 0) ? T('pay.need100') : T('pay.needAll.' + mode), 'warn');
       // 다른 방식의 설정은 그대로 두고 (다시 고르면 이어서 수정) 이번 방식만 바꾼다
       const cur = S.game.payout;
       if (mode === 'fixed') S.game.payout = Object.assign({}, cur, { mode, fixed: d.slice() });
@@ -2587,14 +2654,14 @@
       UI.payEdit = null;
       save();
       render();
-      toast(`시상 ${PAY_WORD[mode]}을 저장했어요`, 'ok');
+      toast(T('pay.saved.' + mode), 'ok');
     },
     'pay-auto'() {
       S.game.payout = Object.assign({}, S.game.payout, { mode: 'pct', auto: true, pcts: [] });
       UI.payEdit = null;
       save();
       render();
-      toast('참가 인원에 따라 자동으로 시상해요', 'ok');
+      toast(T('pay.autoToast'), 'ok');
     },
     'copy-result'() { copyResult(); },
     // 지난 판 멤버 불러오기
@@ -2626,22 +2693,33 @@
       closeModal();
       save();
       render();
-      toast(`${names.length}명을 추가했어요${noSeat ? ` · ${noSeat}명은 자리 없이` : ''}`, 'ok');
+      toast(T('import.added', { n: names.length }) + (noSeat ? ' · ' + T('import.addedNoSeat', { n: noSeat }) : ''), 'ok');
     },
     // 내 블라인드 구조
     'tpl-save': saveTemplate,
     async 'tpl-load'(d) {
       const t = TPL.find((x) => x.id === d.id);
       if (!t) return;
-      if (S.started && !(await confirmBox({ title: `지금 블라인드 구조를 '${esc(t.name)}'(으)로 바꿀까요?`, body: '현재 레벨 번호는 유지돼요.' }))) return;
+      if (S.started && !(await confirmBox({ title: T('confirm.tplLoadTitle', { name: esc(t.name) }), body: T('confirm.keepLevel') }))) return;
       applyTemplate(t);
     },
     async 'tpl-del'(d) {
       const t = TPL.find((x) => x.id === d.id);
       if (!t) return;
-      if (!(await confirmBox({ title: `'${esc(t.name)}' 구조를 삭제할까요?`, body: '저장해 둔 구조만 지워져요. 지금 블라인드 구조는 그대로예요.', ok: '삭제', danger: true }))) return;
+      if (!(await confirmBox({ title: T('confirm.tplDelTitle', { name: esc(t.name) }), body: T('confirm.tplDelBody'), ok: T('common.delete'), danger: true }))) return;
       if (!saveTemplates(TPL.filter((x) => x.id !== t.id))) return;
       if (S.game.templateName === t.name) { S.game.templateName = ''; save(); }
+      render();
+    },
+
+    // 언어
+    'lang-open': openLangPicker,
+    'set-lang'(d) {
+      const v = d.v === 'auto' || I18N.has(d.v) ? d.v : 'auto';
+      S.prefs.lang = v;
+      save();
+      applyLang();
+      if (UI.modal) closeModal();
       render();
     },
 
@@ -2649,7 +2727,7 @@
     results: openResults,
     async 'new-game'() {
       closeModal();
-      if (!(await confirmBox({ title: '새 게임을 시작할까요?', body: '지금 게임 기록은 지워져요. 설정은 그대로 가져가고, 플레이어 이름 목록은 다음 판에 불러올 수 있게 보관해요.', ok: '새 게임', danger: true }))) return;
+      if (!(await confirmBox({ title: T('confirm.newGameTitle'), body: T('confirm.newGameBody'), ok: T('result.newGame'), danger: true }))) return;
       // 직전 게임 플레이어 이름 (중복 제거 · 최대 30명). 플레이어 없이 한 판이면 예전 목록을 그대로 둔다.
       const names = Array.from(new Set(S.players.map((p) => String(p.name || '').trim()).filter(Boolean))).slice(0, 30);
       const keep = { game: S.game, prefs: S.prefs, lastNames: names.length ? names : (S.lastNames || []).slice(0, 30) };
@@ -2665,36 +2743,36 @@
   function askTopUp(p) {
     const base = S.game.buyIn.won;
     return promptNumber({
-      title: `${p.name} 추가 바이인`, body: `바이인 ${W('금액', '포인트')}(${unit()})를 입력하세요`, value: base, min: 1,
-      quick: [[fmtMan(base), base], [fmtMan(base * 2), base * 2], ['1만', 10000], ['5만', 50000]].filter((q, i, a) => a.findIndex((x) => x[1] === q[1]) === i),
-      preview: (w) => (w > 0 ? `→ ${fmt(w * chipRatio())}칩` : ''), ok: '바이인'
+      title: `${esc(p.name)} · ${T('player.topup')}`, body: Wt('prompt.topupBody', { unit: unit() }), value: base, min: 1,
+      quick: [[fmtMan(base), base], [fmtMan(base * 2), base * 2], [fmtMan(10000), 10000], [fmtMan(50000), 50000]].filter((q, i, a) => a.findIndex((x) => x[1] === q[1]) === i),
+      preview: (w) => (w > 0 ? `→ ${chipsTxt(w * chipRatio())}` : ''), ok: T('prompt.buyinOk')
     });
   }
   // 플레이어 시트: 리바이 / 애드온 1회 취소
   function sheetUndo(kind) {
     const p = player(UI.sheetId);
     if (!p) return closeModal();
-    if (inHand(p.id)) return toast('핸드가 끝난 뒤에 취소할 수 있어요', 'warn');
+    if (inHand(p.id)) return toast(T('toast.afterHandUndo'), 'warn');
     closeModal();
     if (!undoBuy(p, kind)) return;
     save();
     render();
-    toast(`${p.name} ${kind === 'rebuy' ? '리바이' : '애드온'} 1회 취소`, 'ok');
+    toast(T(kind === 'rebuy' ? 'toast.rebuyUndone' : 'toast.addonUndone', { name: p.name }), 'ok');
   }
   // 지금 블라인드 구조를 '내 구조'로 저장 (같은 이름이면 덮어쓰기 확인, 20개가 차면 가장 오래된 것 삭제 확인)
   async function saveTemplate() {
     const g = S.game;
     let def = g.name || '';
-    if (!def) { let n = TPL.length + 1; while (TPL.some((t) => t.name === `내 구조 ${n}`)) n++; def = `내 구조 ${n}`; }
-    const name = await promptText({ title: '지금 구조 저장', body: '나중에 알아볼 수 있는 이름을 붙여 주세요', value: def, max: 20 });
+    if (!def) { let n = TPL.length + 1; while (TPL.some((t) => t.name === T('tpl.defaultName', { no: n }))) n++; def = T('tpl.defaultName', { no: n }); }
+    const name = await promptText({ title: T('tpl.saveCur'), body: T('tpl.saveBody'), value: def, max: 20 });
     if (!name) return;
     let list = TPL.slice();
     const same = list.find((t) => t.name === name);
     if (same) {
-      if (!(await confirmBox({ title: `'${esc(name)}'을(를) 덮어쓸까요?`, body: '같은 이름으로 저장된 구조가 지금 구조로 바뀌어요.', ok: '덮어쓰기' }))) return;
+      if (!(await confirmBox({ title: T('confirm.overwriteTitle', { name: esc(name) }), body: T('confirm.overwriteBody'), ok: T('confirm.overwriteOk') }))) return;
     } else if (list.length >= TPL_MAX) {
       const oldest = list.reduce((a, b) => ((a.savedAt || 0) <= (b.savedAt || 0) ? a : b));
-      if (!(await confirmBox({ title: `구조는 ${TPL_MAX}개까지 저장돼요`, body: `가장 오래된 '${esc(oldest.name)}'을(를) 지우고 저장할까요?`, ok: '지우고 저장', danger: true }))) return;
+      if (!(await confirmBox({ title: T('confirm.tplMaxTitle', { n: TPL_MAX }), body: T('confirm.tplMaxBody', { name: esc(oldest.name) }), ok: T('confirm.tplMaxOk'), danger: true }))) return;
       list = list.filter((t) => t !== oldest);
     }
     const item = {
@@ -2709,13 +2787,13 @@
     g.templateName = name;
     save();
     render();
-    toast(`'${name}' 구조를 저장했어요`, 'ok');
+    toast(T('tpl.saved', { name }), 'ok');
   }
   // '내 구조' 불러오기: 시작 전이면 시작 칩까지 복원하고 타이머를 처음으로, 시작 후엔 구조만 바꾸고 레벨 번호 유지
   function applyTemplate(t) {
     const g = S.game, x = t.data || {};
     const L = (x.levels || []).map(cleanLevel).filter(Boolean);   // 새 객체 = 깊은 복사
-    if (!L.some((l) => !l.brk)) return toast('저장된 구조가 올바르지 않아요', 'warn');
+    if (!L.some((l) => !l.brk)) return toast(T('tpl.invalid'), 'warn');
     g.levels = L;
     if (PRESETS[x.preset] || x.preset === 'custom') g.preset = x.preset;
     ['startBB', 'levelMin', 'breakMin'].forEach((k) => { if (Number(x[k]) >= 0) g[k] = Math.round(Number(x[k])); });
@@ -2733,11 +2811,11 @@
     else S.clock.level = clamp(S.clock.level, 0, levels().length - 1);
     save();
     render();
-    toast(`'${t.name}' 구조를 불러왔어요`, 'ok');
+    toast(T('tpl.loaded', { name: t.name }), 'ok');
   }
   function updateNpChips() {
     const w = Number($('#np-won').value);
-    $('#np-chips').textContent = w > 0 ? `→ ${fmt(w * chipRatio())}칩` : '';
+    $('#np-chips').textContent = w > 0 ? `→ ${chipsTxt(w * chipRatio())}` : '';
   }
   // 캐시: BB가 바뀌었을 때 앤티가 이전 BB 기준 자동 금액이면 새 BB에 맞춰 바꾼다
   function syncCashAnte(oldBB) {
@@ -2764,7 +2842,7 @@
     if (t.type === 'checkbox') v = t.checked;
     else if ('num' in t.dataset) {
       v = Math.round(Number(t.value));
-      if (t.value === '' || !Number.isFinite(v) || v < 0) { t.value = getPath(S, path); return toast('올바른 숫자를 입력하세요', 'warn'); }
+      if (t.value === '' || !Number.isFinite(v) || v < 0) { t.value = getPath(S, path); return toast(T('toast.badNumber'), 'warn'); }
     } else v = t.value.trim();
     const old = getPath(S, path);
     const oldCashBB = S.game.cash.bb;
@@ -2828,7 +2906,7 @@
     if (!lv) return;
     const show = (key) => (key === 'min' ? lv[key] : fmt(lv[key] || 0)); // SB/BB/앤티 는 쉼표 표시
     const v = Number(t.value.replace(/[^\d]/g, ''));
-    if (k === 'ante' ? !(v >= 0) : !(v > 0)) { t.value = show(k); return toast('0보다 큰 숫자를 입력하세요', 'warn'); }
+    if (k === 'ante' ? !(v >= 0) : !(v > 0)) { t.value = show(k); return toast(T('toast.positive'), 'warn'); }
     const oldMin = lv.min, oldBB = lv.bb;
     lv[k] = v;
     t.value = show(k);
@@ -2853,7 +2931,7 @@
       $$('[data-action="lv-min-custom"]').forEach((b) => {
         const other = lvMin > 0 && !$(`[data-action="lv-min"][data-v="${lvMin}"]`);
         b.classList.toggle('on', other);
-        b.textContent = other ? `직접 입력 · ${lvMin}분` : '직접 입력';
+        b.textContent = customMinLabel(other ? lvMin : 0);
       });
     }
     S.game.preset = 'custom';
@@ -2952,6 +3030,7 @@
   const onWideChange = () => { UI.raiseOpen = false; if (S.started && S.screen === 'table') renderPanelOnly(); };
   if (wideMq.addEventListener) wideMq.addEventListener('change', onWideChange); else if (wideMq.addListener) wideMq.addListener(onWideChange);
 
+  applyLang();
   render();
   setInterval(tick, 250);
   // 안드로이드 뒤로 가기: 열린 창이 있으면 닫고 true, 없으면 false(앱 종료)를 돌려줘요.

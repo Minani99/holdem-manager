@@ -6,7 +6,9 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const out = path.join(root, 'android', 'app', 'src', 'main', 'assets', 'www');
-const FILES = ['index.html', 'css/style.css', 'js/engine.js', 'js/app.js', 'icons/icon.svg', 'icons/icon-192.png'];
+// 언어 사전: js/i18n 폴더의 파일을 자동으로 포함
+const I18N_FILES = ['js/i18n.js'].concat(fs.readdirSync(path.join(root, 'js', 'i18n')).filter((f) => f.endsWith('.js')).sort().map((f) => 'js/i18n/' + f));
+const FILES = ['index.html', 'css/style.css', 'js/engine.js', 'js/app.js', 'icons/icon.svg', 'icons/icon-192.png'].concat(I18N_FILES);
 
 fs.rmSync(out, { recursive: true, force: true });
 FILES.forEach((f) => {

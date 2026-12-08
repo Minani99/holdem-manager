@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 기본(영어 등 한국어가 아닌 기기). 한국어 기기는 values-ko/strings.xml -->
 <resources>
-    <string name="app_name">홀덤 매니저</string>
+    <string name="app_name">Hold\'em Manager</string>
 </resources>
